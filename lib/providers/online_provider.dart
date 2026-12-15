@@ -27,7 +27,8 @@ class OnlineProvider extends ChangeNotifier {
   final List<String> _imageUrlList = [];
   String? _currentImageCategoryId;
   String? _currentImageCategoryName;
-  bool _isLoadingMoreImages = false;
+  int _imageSession = 0;
+  int? _loadingMoreImagesSession;
   static const int _imageInitialCount = 6;
   static const int _imageKeepAhead = 2;
   static const int _imageFetchBatch = 3;
@@ -58,7 +59,33 @@ class OnlineProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 初始化视频滑动列表，预加载若干条
+  /// 并发发起 count 个请求，按请求顺序收集成功结果；遇到首个失败即停止收集。
+  /// 若第 0 个请求失败则抛出该错误（保持原顺序请求的语义），其余请求已发出的错误会被内部吞掉。
+  Future<List<T>> _fetchConcurrentlyUntilError<T>(
+    int count,
+    Future<T> Function() fetch,
+  ) async {
+    if (count <= 0) return <T>[];
+    final outcomes = List<Future<_FetchOutcome<T>>>.generate(count, (_) async {
+      try {
+        return _FetchOutcome<T>.value(await fetch());
+      } catch (e) {
+        return _FetchOutcome<T>.error(e);
+      }
+    });
+    final values = <T>[];
+    for (final outcomeFuture in outcomes) {
+      final outcome = await outcomeFuture;
+      if (outcome.error != null) {
+        if (values.isEmpty) throw outcome.error!;
+        break;
+      }
+      values.add(outcome.value as T);
+    }
+    return values;
+  }
+
+  /// 初始化视频滑动列表，并发预加载若干条
   Future<void> initVideoSwipeList(String categoryId, {String categoryName = ''}) async {
     _currentCategoryId = categoryId;
     _currentCategoryName = categoryName;
@@ -70,21 +97,24 @@ class OnlineProvider extends ChangeNotifier {
     _isLoading = true;
     notifyListeners();
 
-    for (int i = 0; i < _preloadCount; i++) {
+    final urls = await () async {
       try {
-        final url = await _apiService.fetchVideoUrl(categoryId);
-        _videoUrlList.add(url);
+        return await _fetchConcurrentlyUntilError(
+          _preloadCount,
+          () => _apiService.fetchVideoUrl(categoryId),
+        );
       } catch (e) {
-        if (i == 0) {
-          _error = _extractErrorMessage(e);
-          _isLoading = false;
-          notifyListeners();
-          return;
-        }
-        break;
+        _error = _extractErrorMessage(e);
+        _isLoading = false;
+        notifyListeners();
+        return null;
       }
-    }
+    }();
+    if (urls == null) return;
+    // 期间可能已切换到其他分类/串流模式，丢弃过期结果
+    if (_currentCategoryId != categoryId || _isStreaming) return;
 
+    _videoUrlList.addAll(urls);
     _isLoading = false;
     notifyListeners();
   }
@@ -118,21 +148,28 @@ class OnlineProvider extends ChangeNotifier {
     notifyListeners();
 
     // 接近末尾时预加载
-    if (index >= _videoUrlList.length - 2 && _currentCategoryId != null) {
-      for (int i = 0; i < _preloadCount; i++) {
-        try {
-          final url = await _apiService.fetchVideoUrl(_currentCategoryId!);
-          _videoUrlList.add(url);
+    final categoryId = _currentCategoryId;
+    if (index >= _videoUrlList.length - 2 && categoryId != null && !_isStreaming) {
+      try {
+        final added = await _fetchConcurrentlyUntilError(
+          _preloadCount,
+          () => _apiService.fetchVideoUrl(categoryId),
+        );
+        if (added.isNotEmpty &&
+            _currentCategoryId == categoryId &&
+            !_isStreaming) {
+          _videoUrlList.addAll(added);
           notifyListeners();
-        } catch (e) {
-          break;
         }
+      } catch (_) {
+        // 首条即失败：保留当前列表
       }
     }
   }
 
-  /// 初始化图片水平滑动列表：先出第一张，其余在后台补齐
+  /// 初始化图片水平滑动列表：先出第一张，其余在后台并发补齐
   Future<void> initImageSwipeList(String categoryId, {String categoryName = ''}) async {
+    final session = ++_imageSession;
     _currentImageCategoryId = categoryId;
     _currentImageCategoryName = categoryName;
     _imageUrlList.clear();
@@ -141,8 +178,11 @@ class OnlineProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      _imageUrlList.add(await _apiService.fetchAliveImageUrl(categoryId));
+      final first = await _apiService.fetchAliveImageUrl(categoryId);
+      if (session != _imageSession) return;
+      _imageUrlList.add(first);
     } catch (e) {
+      if (session != _imageSession) return;
       _error = _extractErrorMessage(e);
       _isLoading = false;
       notifyListeners();
@@ -163,17 +203,26 @@ class OnlineProvider extends ChangeNotifier {
 
   Future<void> _loadMoreImages(int count) async {
     final categoryId = _currentImageCategoryId;
-    if (categoryId == null || _isLoadingMoreImages || count <= 0) return;
-    _isLoadingMoreImages = true;
-    for (int i = 0; i < count; i++) {
-      try {
-        _imageUrlList.add(await _apiService.fetchAliveImageUrl(categoryId));
+    if (categoryId == null || count <= 0) return;
+    final session = _imageSession;
+    if (_loadingMoreImagesSession == session) return;
+    _loadingMoreImagesSession = session;
+    try {
+      final urls = await _fetchConcurrentlyUntilError(
+        count,
+        () => _apiService.fetchAliveImageUrl(categoryId),
+      );
+      if (urls.isNotEmpty && session == _imageSession) {
+        _imageUrlList.addAll(urls);
         notifyListeners();
-      } catch (e) {
-        break;
+      }
+    } catch (_) {
+      // 本批全部失败：保留现有列表，等下次滑动重试
+    } finally {
+      if (_loadingMoreImagesSession == session) {
+        _loadingMoreImagesSession = null;
       }
     }
-    _isLoadingMoreImages = false;
   }
 
   String _extractErrorMessage(dynamic e) {
@@ -235,4 +284,12 @@ class SessionItem {
   final String categoryName;
   final DateTime viewedAt;
   SessionItem({required this.url, required this.categoryName, required this.viewedAt});
+}
+
+class _FetchOutcome<T> {
+  final T? value;
+  final Object? error;
+
+  const _FetchOutcome.value(this.value) : error = null;
+  const _FetchOutcome.error(this.error) : value = null;
 }

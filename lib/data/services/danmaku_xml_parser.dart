@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
 
@@ -9,6 +10,8 @@ import '../models/xml_danmaku.dart';
 /// 解析 B 站弹幕 XML：`<i><d p="时间,模式,字号,颜色,...">文本</d></i>`
 class DanmakuXmlParser {
   static const int _maxFileBytes = 8 * 1024 * 1024;
+  /// 超过约 10 万字符（约 1~2 千条弹幕）时改用后台 isolate 解析，避免主 isolate 长任务掉帧
+  static const int _isolateParseThreshold = 100 * 1024;
 
   static List<XmlDanmaku> parse(String content) {
     final result = <XmlDanmaku>[];
@@ -60,6 +63,9 @@ class DanmakuXmlParser {
     final bytes = await file.readAsBytes();
     var text = utf8.decode(bytes, allowMalformed: true);
     if (text.startsWith('\uFEFF')) text = text.substring(1);
+    if (text.length >= _isolateParseThreshold) {
+      return compute(parse, text);
+    }
     return parse(text);
   }
 

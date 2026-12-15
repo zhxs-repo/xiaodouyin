@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -14,10 +15,13 @@ void main() async {
   if (PlatformUtils.isDesktop) {
     await windowManager.ensureInitialized();
   }
-  await _requestPermissions();
   // 预初始化StorageService
   final storage = await StorageService.getInstance();
   runApp(App(storage: storage));
+  // 权限申请不阻塞首帧：首帧渲染完成后再弹出系统权限流程
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(_requestPermissions());
+  });
 }
 
 Future<void> _requestPermissions() async {

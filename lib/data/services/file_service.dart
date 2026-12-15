@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import '../../core/utils/path_utils.dart';
@@ -32,6 +33,7 @@ class FileService {
 
   static const int folderScanMaxDepth = 3;
   static const int _folderScanMaxDirs = 1500;
+  static const int folderScanConcurrency = 32;
 
   /// 递归找出"直接放着视频文件"的目录，返回 目录 -> 该目录下的视频路径。
   ///
@@ -47,19 +49,41 @@ class FileService {
     var visited = 0;
 
     while (frontier.isNotEmpty && level <= maxDepth) {
+      final remaining = _folderScanMaxDirs - visited;
+      if (remaining <= 0) return result;
+      final batch = frontier.length <= remaining
+          ? frontier
+          : frontier.sublist(0, remaining);
+      visited += batch.length;
+      final scans = await _scanDirsConcurrently(batch);
       final nextLevel = <String>[];
-      for (final dirPath in frontier) {
-        if (visited >= _folderScanMaxDirs) return result;
-        visited++;
-        final scanned = await _scanDirOnce(dirPath);
+      for (var i = 0; i < batch.length; i++) {
+        final scanned = scans[i];
         if (scanned == null) continue;
-        if (scanned.videos.isNotEmpty) result[dirPath] = scanned.videos;
+        if (scanned.videos.isNotEmpty) result[batch[i]] = scanned.videos;
         if (level < maxDepth) nextLevel.addAll(scanned.subDirs);
       }
+      if (visited >= _folderScanMaxDirs) return result;
       frontier = nextLevel;
       level++;
     }
     return result;
+  }
+
+  /// 同层目录并发扫描（受 folderScanConcurrency 限制），结果按输入顺序返回
+  Future<List<_DirScan?>> _scanDirsConcurrently(List<String> dirs) async {
+    final results = List<_DirScan?>.filled(dirs.length, null);
+    var nextIndex = 0;
+    final workerCount = math.min(folderScanConcurrency, dirs.length);
+    Future<void> worker() async {
+      while (true) {
+        final index = nextIndex++;
+        if (index >= dirs.length) return;
+        results[index] = await _scanDirOnce(dirs[index]);
+      }
+    }
+    await Future.wait(List.generate(workerCount, (_) => worker()));
+    return results;
   }
 
   /// 一次 list() 同时取出子目录与视频文件；返回 null 表示该目录被排除
