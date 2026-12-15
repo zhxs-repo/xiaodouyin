@@ -7,9 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaodouyin/app.dart';
+import 'package:xiaodouyin/core/utils/path_utils.dart';
 import 'package:xiaodouyin/data/services/storage_service.dart';
 
 String _fmt(double ms) => ms.toStringAsFixed(2);
@@ -70,7 +70,7 @@ void main() {
 
   testWidgets('windows desktop baseline flow', (tester) async {
     // ---------- 准备固定夹具 ----------
-    final baseDir = await getApplicationSupportDirectory();
+    final baseDir = await PathUtils.getBaseDir();
     final videoDir = Directory(p.join(baseDir.path, '.视频文件'));
     if (videoDir.existsSync()) videoDir.deleteSync(recursive: true);
     videoDir.createSync(recursive: true);
