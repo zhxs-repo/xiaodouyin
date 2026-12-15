@@ -4,11 +4,14 @@ class AppConstants {
   // API
   static const String videoApiBaseUrl = 'https://api.qzqi.com/api/v1/Randclip';
   static const String imageApiBaseUrl = 'https://api.qzqi.com/api/v1/WallpaperLink';
+
+  // 在线模式入口默认分类
+  static const String defaultVideoCategoryId = 'jk';
+  static const String defaultImageCategoryId = 'meizi';
   
   // 视频格式
   static const List<String> videoExtensions = ['.mp4', '.avi', '.mkv', '.flv', '.wmv'];
   static const List<String> imageExtensions = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
-  static const List<String> audioExtensions = ['.mp3'];
   
   // 目录名
   static const String videoDirName = '.视频文件';

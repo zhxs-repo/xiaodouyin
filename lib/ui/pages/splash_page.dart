@@ -9,13 +9,12 @@ import '../../providers/cultivation_provider.dart';
 import '../../providers/danmaku_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/tutorial_util.dart';
-import '../../core/utils/page_transitions.dart';
-import 'password_page.dart';
 import 'video_player_page.dart';
 import 'long_video_player_page.dart';
 import 'beauty_page.dart';
 import 'online_page.dart';
 import 'folder_home_page.dart';
+import '../widgets/glass_entry_card.dart';
 import 'settings_page.dart';
 
 class SplashPage extends StatefulWidget {
@@ -106,42 +105,41 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
   void _checkStartupMode() {
     final config = context.read<ConfigProvider>().config;
     if (config.defaultStartupMode != 'none') {
-      Future.microtask(() => _navigateToMode(config.defaultStartupMode));
+      Future.microtask(
+        () => _navigateToMode(config.defaultStartupMode, replace: true),
+      );
     }
   }
 
-  void _navigateToMode(String mode) {
+  /// replace=true 用于开机自动进入模式，此时不保留首页以便返回时退出
+  void _navigateToMode(String mode, {bool replace = false}) {
+    Widget page;
     switch (mode) {
       case 'video':
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const VideoPlayerPage()),
-        );
+        page = const VideoPlayerPage();
         break;
       case 'longvideo':
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const LongVideoPlayerPage()),
-        );
+        page = const LongVideoPlayerPage();
         break;
       case 'beauty':
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const BeautyPage()),
-        );
+        page = const BeautyPage();
         break;
       case 'online':
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const OnlinePage()),
-        );
+        page = const OnlinePage();
         break;
+      default:
+        return;
+    }
+    final route = MaterialPageRoute(builder: (_) => page);
+    if (replace) {
+      Navigator.pushReplacement(context, route);
+    } else {
+      Navigator.push(context, route);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final config = context.watch<ConfigProvider>().config;
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -164,7 +162,7 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // Logo + 标题 (入场缩放)
+                    // Logo (入场缩放)
                     ScaleTransition(
                       scale: Tween<double>(
                         begin: 0.7,
@@ -172,33 +170,19 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
                       ).animate(_logoScale),
                       child: FadeTransition(
                         opacity: _logoOpacity,
-                        child: Column(
-                          children: [
-                            Container(
-                              width: 96,
-                              height: 96,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                gradient: AppTheme.primaryGradient,
-                                boxShadow: AppTheme.shadowGlow,
-                              ),
-                              child: Icon(
-                                Icons.play_arrow_rounded,
-                                color: colorScheme.onPrimary,
-                                size: 56,
-                              ),
-                            ),
-                            const SizedBox(height: 20),
-                            Text(
-                              '小抖音',
-                              style: Theme.of(context).textTheme.displayMedium,
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              '选择模式开始',
-                              style: Theme.of(context).textTheme.bodyMedium,
-                            ),
-                          ],
+                        child: Container(
+                          width: 96,
+                          height: 96,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: AppTheme.primaryGradient,
+                            boxShadow: AppTheme.shadowGlow,
+                          ),
+                          child: Icon(
+                            Icons.play_arrow_rounded,
+                            color: colorScheme.onPrimary,
+                            size: 56,
+                          ),
                         ),
                       ),
                     ),
@@ -210,49 +194,39 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
                         position: _cardsOffset,
                         child: Column(
                           children: [
-                            _ModeCard(
+                            GlassEntryCard(
                               icon: Icons.movie_outlined,
                               title: '短视频模式',
                               subtitle: '本地视频 / 沉浸式播放',
                               color: colorScheme.primary,
-                              onTap: () =>
-                                  _enterMode('video', config.videoModePassword),
+                              onTap: () => _navigateToMode('video'),
                             ),
                             const SizedBox(height: 14),
-                            _ModeCard(
+                            GlassEntryCard(
                               icon: Icons.smart_display_outlined,
                               title: '长视频模式',
                               subtitle: '单核播放 / 播放列表',
                               color: colorScheme.primary,
-                              onTap: () => _enterMode(
-                                'longvideo',
-                                config.videoModePassword,
-                              ),
+                              onTap: () => _navigateToMode('longvideo'),
                             ),
                             const SizedBox(height: 14),
-                            _ModeCard(
+                            GlassEntryCard(
                               icon: Icons.photo_library_outlined,
-                              title: '美图模式',
-                              subtitle: '本地图片 / 音乐匹配',
+                              title: '图库模式',
+                              subtitle: '本地图片 / 旋转与缩放',
                               color: colorScheme.tertiary,
-                              onTap: () => _enterMode(
-                                'beauty',
-                                config.beautyModePassword,
-                              ),
+                              onTap: () => _navigateToMode('beauty'),
                             ),
                             const SizedBox(height: 14),
-                            _ModeCard(
+                            GlassEntryCard(
                               icon: Icons.cloud_outlined,
                               title: '在线模式',
                               subtitle: '在线视频 / 在线图片',
                               color: colorScheme.secondary,
-                              onTap: () => _enterMode(
-                                'online',
-                                config.onlineModePassword,
-                              ),
+                              onTap: () => _navigateToMode('online'),
                             ),
                             const SizedBox(height: 14),
-                            _ModeCard(
+                            GlassEntryCard(
                               icon: Icons.folder_open_outlined,
                               title: '文件夹',
                               subtitle: '按目录浏览 / 剧集连播',
@@ -302,89 +276,6 @@ class _SplashPageState extends State<SplashPage> with TickerProviderStateMixin {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  void _enterMode(String mode, String password) {
-    Navigator.push(
-      context,
-      PageTransitions.fadeThrough(PasswordPage(mode: mode, password: password)),
-    );
-  }
-}
-
-class _ModeCard extends StatefulWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _ModeCard({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.color,
-    required this.onTap,
-  });
-
-  @override
-  State<_ModeCard> createState() => _ModeCardState();
-}
-
-class _ModeCardState extends State<_ModeCard> {
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _pressed = true),
-      onTapCancel: () => setState(() => _pressed = false),
-      onTapUp: (_) => setState(() => _pressed = false),
-      onTap: widget.onTap,
-      child: AnimatedScale(
-        scale: _pressed ? 0.97 : 1.0,
-        duration: AppTheme.durFast,
-        curve: AppTheme.curveStandard,
-        child: GlassContainer(
-          decoration: GlassDecoration.medium.copyWith(
-            borderRadius: BorderRadius.circular(AppTheme.radiusL),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-          child: Row(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: widget.color.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(AppTheme.radiusM),
-                ),
-                child: Icon(widget.icon, color: widget.color, size: 24),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      widget.title,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      widget.subtitle,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right, color: colorScheme.onSurfaceVariant),
-            ],
-          ),
-        ),
       ),
     );
   }

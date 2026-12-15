@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/search_provider.dart';
@@ -9,10 +8,11 @@ import '../../providers/resume_provider.dart';
 import '../../data/models/video_item.dart';
 import '../../data/repositories/video_repository.dart';
 import '../../data/services/file_service.dart';
-import '../../data/services/thumbnail_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/toast_util.dart';
 import '../../core/constants/storage_keys.dart';
+import '../widgets/video_poster_card.dart';
+import '../widgets/app_dialogs.dart';
 import '../../data/services/storage_service.dart';
 import 'play_history_page.dart';
 
@@ -148,12 +148,16 @@ class _VideoListPageState extends State<VideoListPage> {
             return _buildEmptyState('暂无视频，请先在设置中选择视频目录');
           }
           final thumbnailEnabled = context.watch<ConfigProvider>().config.thumbnailLoadEnabled;
-          return GridView.builder(
-            padding: const EdgeInsets.all(6),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: _columnCount, crossAxisSpacing: 6, mainAxisSpacing: 6, childAspectRatio: 9 / 13),
-            itemCount: videos.length,
-            itemBuilder: (context, index) => _buildVideoItem(videos, index, thumbnailEnabled),
+          return VideoPosterGrid(
+            videos: videos,
+            thumbnailEnabled: thumbnailEnabled,
+            crossAxisCount: _columnCount,
+            titleBuilder: (video) => video.bloggerName ?? video.fileName,
+            onTap: (index) {
+              context.read<VideoPlayerProvider>().setDisplayList(videos, startIndex: index);
+              Navigator.pop(context);
+            },
+            onLongPress: (video) => _showDeleteConfirm(context, video),
           );
         },
       ),
@@ -173,122 +177,31 @@ class _VideoListPageState extends State<VideoListPage> {
     );
   }
 
-  Widget _buildVideoItem(List<VideoItem> videos, int position, bool thumbnailEnabled) {
-    final video = videos[position];
-    final colorScheme = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: () {
-        context.read<VideoPlayerProvider>().setDisplayList(videos, startIndex: position);
-        Navigator.pop(context);
-      },
-      onLongPress: () => _showDeleteConfirm(context, video),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppTheme.radiusM),
-        child: Container(
-          color: colorScheme.surfaceContainer,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (thumbnailEnabled)
-                _buildThumbnail(video)
-              else
-                Center(child: Icon(Icons.videocam_rounded, color: colorScheme.onSurfaceVariant, size: 32)),
-              // 底部渐变蒙层
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.transparent,
-                        Colors.transparent,
-                        Colors.black.withValues(alpha: 0.7),
-                      ],
-                      stops: const [0.0, 0.5, 1.0],
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                bottom: 0, left: 0, right: 0,
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Text(
-                    video.bloggerName ?? video.fileName,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                      shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+  Future<void> _showDeleteConfirm(BuildContext context, VideoItem video) async {
+    final confirmed = await showConfirmDialog(
+      context,
+      title: '删除视频',
+      content: '确定删除 "${video.fileName}" 吗？\n此操作不可撤销。',
+      confirmLabel: '删除',
+      destructive: true,
+    );
+    if (!confirmed || !context.mounted) return;
+    final config = context.read<ConfigProvider>().config;
+    final videoRepo = VideoRepository(
+      FileService(
+        customVideoDir: config.customVideoDir,
+        customImageDir: config.customImageDir,
       ),
     );
-  }
-
-  Widget _buildThumbnail(VideoItem video) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final thumbnailService = context.read<ThumbnailService>();
-    return FutureBuilder<Uint8List?>(
-      future: thumbnailService.getThumbnail(video.path),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Container(
-            color: colorScheme.surfaceContainerHigh,
-            child: Center(
-              child: SizedBox(
-                width: 20, height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2, color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5)),
-              ),
-            ),
-          );
-        }
-        if (snapshot.hasData && snapshot.data != null) {
-          return Image.memory(snapshot.data!, fit: BoxFit.cover, cacheWidth: 200,
-            errorBuilder: (_, _, _) => Icon(Icons.videocam_rounded, color: colorScheme.onSurfaceVariant, size: 32));
-        }
-        return Center(child: Icon(Icons.videocam_rounded, color: colorScheme.onSurfaceVariant, size: 32));
-      },
-    );
-  }
-
-  void _showDeleteConfirm(BuildContext context, VideoItem video) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除视频'),
-        content: Text('确定删除 "${video.fileName}" 吗？\n此操作不可撤销。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final config = context.read<ConfigProvider>().config;
-              final fileService = FileService(customVideoDir: config.customVideoDir, customImageDir: config.customImageDir);
-              final videoRepo = VideoRepository(fileService);
-              await videoRepo.deleteVideo(video.path);
-              if (context.mounted) {
-                ToastUtil.show(context, '已删除 ${video.fileName}');
-                // 刷新列表：保持当前所处的模式，仅移除这一项
-                final vp = context.read<VideoPlayerProvider>();
-                vp.removeVideoEverywhere(video.path);
-                context.read<SearchProvider>().reapply(vp.videoList);
-                await context.read<FavoriteProvider>().removeFavorite(video.path);
-              }
-            },
-            child: Text('删除', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
-          ),
-        ],
-      ),
-    );
+    await videoRepo.deleteVideo(video.path);
+    if (context.mounted) {
+      ToastUtil.show(context, '已删除 ${video.fileName}');
+      // 刷新列表：保持当前所处的模式，仅移除这一项
+      final vp = context.read<VideoPlayerProvider>();
+      vp.removeVideoEverywhere(video.path);
+      context.read<SearchProvider>().reapply(vp.videoList);
+      await context.read<FavoriteProvider>().removeFavorite(video.path);
+    }
   }
 
   void _showDuplicateVideos(BuildContext context) {
@@ -356,27 +269,19 @@ class _DuplicateVideosPage extends StatelessWidget {
     );
   }
 
-  void _deleteVideo(BuildContext context, VideoItem video) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除视频'),
-        content: Text('确定删除 "${video.fileName}" 吗？'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final config = context.read<ConfigProvider>().config;
-              await FileService(customVideoDir: config.customVideoDir).deleteFile(video.path);
-              if (context.mounted) {
-                ToastUtil.show(context, '已删除 ${video.fileName}');
-              }
-            },
-            child: Text('删除', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
-          ),
-        ],
-      ),
+  Future<void> _deleteVideo(BuildContext context, VideoItem video) async {
+    final confirmed = await showConfirmDialog(
+      context,
+      title: '删除视频',
+      content: '确定删除 "${video.fileName}" 吗？',
+      confirmLabel: '删除',
+      destructive: true,
     );
+    if (!confirmed || !context.mounted) return;
+    final config = context.read<ConfigProvider>().config;
+    await FileService(customVideoDir: config.customVideoDir).deleteFile(video.path);
+    if (context.mounted) {
+      ToastUtil.show(context, '已删除 ${video.fileName}');
+    }
   }
 }

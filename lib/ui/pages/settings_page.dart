@@ -14,6 +14,7 @@ import '../../core/constants/storage_keys.dart';
 import '../../providers/device_provider.dart';
 import '../../providers/resume_provider.dart';
 import '../../data/models/app_config.dart';
+import '../../data/models/favorite_item.dart';
 import '../../data/repositories/video_repository.dart';
 import '../../data/services/file_service.dart';
 import '../../core/utils/toast_util.dart';
@@ -51,7 +52,7 @@ class _SettingsPageState extends State<SettingsPage> {
     ('none', '无'),
     ('video', '短视频'),
     ('longvideo', '长视频'),
-    ('beauty', '美图'),
+    ('beauty', '图库'),
     ('online', '在线'),
   ];
 
@@ -233,7 +234,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         onChanged: (v) => cp.updateField(videoModePassword: v),
                       ),
                       SettingsPasswordTile(
-                        label: '美图模式密码',
+                        label: '图库模式密码',
                         currentValue: config.beautyModePassword,
                         onChanged: (v) => cp.updateField(beautyModePassword: v),
                       ),
@@ -312,11 +313,39 @@ class _SettingsPageState extends State<SettingsPage> {
         final file = File(result.files.single.path!);
         final jsonStr = await file.readAsString();
         final data = jsonDecode(jsonStr) as Map<String, dynamic>;
+        if (!context.mounted) return;
+        final favorites = context.read<FavoriteProvider>();
+        final search = context.read<SearchProvider>();
+        final cultivation = context.read<CultivationProvider>();
+        final vp = context.read<VideoPlayerProvider>();
 
         if (data.containsKey('config') && context.mounted) {
           final newConfig = AppConfig.fromJson(data['config'] as Map<String, dynamic>);
           await context.read<ConfigProvider>().updateConfig(newConfig);
           if (!context.mounted) return;
+        }
+
+        if (data.containsKey('favoriteVideos')) {
+          final items = (data['favoriteVideos'] as List)
+              .map((e) => FavoriteItem.fromJson(e as Map<String, dynamic>))
+              .toList();
+          await favorites.importFavorites(items);
+        }
+
+        if (data.containsKey('searchHistory')) {
+          await search.importHistory((data['searchHistory'] as List).cast<String>());
+        }
+
+        if (data.containsKey('cultivation')) {
+          final state = data['cultivation'] as Map<String, dynamic>;
+          await cultivation.importState(
+            exp: (state['exp'] as num?)?.toInt() ?? 0,
+            realmIndex: (state['realmIndex'] as num?)?.toInt() ?? 0,
+          );
+        }
+
+        if (data.containsKey('lastVideoIndex') && vp.displayList.isNotEmpty) {
+          vp.updateCurrentIndex((data['lastVideoIndex'] as num?)?.toInt() ?? 0);
         }
 
         if (data.containsKey('notebook')) {

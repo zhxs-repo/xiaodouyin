@@ -10,8 +10,6 @@ enum VideoFitMode { contain, cover, fitWidth, fitHeight }
 @immutable
 class AppConfig {
   final PlayMode playMode;
-  final double scale;
-  final double rotation;
   final double saturation;
   final double uiOpacity;
   final double nameOpacity;
@@ -36,8 +34,6 @@ class AppConfig {
 
   const AppConfig({
     this.playMode = PlayMode.normal,
-    this.scale = 1.25,
-    this.rotation = 0,
     this.saturation = 100,
     this.uiOpacity = 1.0,
     this.nameOpacity = 1.0,
@@ -61,8 +57,6 @@ class AppConfig {
 
   AppConfig copyWith({
     PlayMode? playMode,
-    double? scale,
-    double? rotation,
     double? saturation,
     double? uiOpacity,
     double? nameOpacity,
@@ -84,8 +78,6 @@ class AppConfig {
     VideoFitMode? videoFit,
   }) => AppConfig(
     playMode: playMode ?? this.playMode,
-    scale: scale ?? this.scale,
-    rotation: rotation ?? this.rotation,
     saturation: saturation ?? this.saturation,
     uiOpacity: uiOpacity ?? this.uiOpacity,
     nameOpacity: nameOpacity ?? this.nameOpacity,
@@ -109,8 +101,6 @@ class AppConfig {
 
   Map<String, dynamic> toJson() => {
     'playMode': playMode.name,
-    'scale': scale,
-    'rotation': rotation,
     'saturation': saturation,
     'uiOpacity': uiOpacity,
     'nameOpacity': nameOpacity,
@@ -135,8 +125,6 @@ class AppConfig {
   factory AppConfig.fromJson(Map<String, dynamic> json) => AppConfig(
     playMode: PlayMode.values.firstWhere(
       (e) => e.name == json['playMode'], orElse: () => PlayMode.normal),
-    scale: (json['scale'] as num?)?.toDouble() ?? 1.25,
-    rotation: (json['rotation'] as num?)?.toDouble() ?? 0,
     saturation: (json['saturation'] as num?)?.toDouble() ?? 100,
     uiOpacity: (json['uiOpacity'] as num?)?.toDouble() ?? 1.0,
     nameOpacity: (json['nameOpacity'] as num?)?.toDouble() ?? 1.0,

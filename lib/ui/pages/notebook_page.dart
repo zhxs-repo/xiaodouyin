@@ -57,31 +57,44 @@ class _NotebookPageState extends State<NotebookPage> {
     await storage.setStringList(StorageKeys.videoNotebook, data);
   }
 
-  void _addNote() {
-    final controller = TextEditingController();
+  void _showNoteDialog({int? index}) {
+    final existing = index == null ? null : _notes[index];
+    final controller =
+        TextEditingController(text: existing?.content ?? '');
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('添加笔记'),
+        title: Text(existing == null ? '添加笔记' : '编辑笔记'),
         content: TextField(
           controller: controller,
           autofocus: true,
           maxLines: 3,
-          decoration: const InputDecoration(hintText: '输入笔记内容...'),
-          onSubmitted: (_) => Navigator.pop(ctx),
+          decoration: existing == null
+              ? const InputDecoration(hintText: '输入笔记内容...')
+              : null,
+          onSubmitted: existing == null ? (_) => Navigator.pop(ctx) : null,
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
           TextButton(
             onPressed: () {
               final text = controller.text.trim();
               if (text.isNotEmpty) {
                 Navigator.pop(ctx);
-                setState(() => _notes.add(_Note('${_nextId++}', text)));
+                setState(() {
+                  if (existing == null) {
+                    _notes.add(_Note('${_nextId++}', text));
+                  } else {
+                    existing.content = text;
+                  }
+                });
                 _saveNotes();
               }
             },
-            child: const Text('添加'),
+            child: Text(existing == null ? '添加' : '保存'),
           ),
         ],
       ),
@@ -91,35 +104,6 @@ class _NotebookPageState extends State<NotebookPage> {
   void _deleteNote(int index) {
     setState(() => _notes.removeAt(index));
     _saveNotes();
-  }
-
-  void _editNote(int index) {
-    final controller = TextEditingController(text: _notes[index].content);
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('编辑笔记'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLines: 3,
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          TextButton(
-            onPressed: () {
-              final text = controller.text.trim();
-              if (text.isNotEmpty) {
-                Navigator.pop(ctx);
-                setState(() => _notes[index].content = text);
-                _saveNotes();
-              }
-            },
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-    ).then((_) => controller.dispose());
   }
 
   @override
@@ -146,12 +130,12 @@ class _NotebookPageState extends State<NotebookPage> {
                     child: ListTile(
                       title: Text(_notes[index].content, style: TextStyle(color: colorScheme.onSurface, fontSize: 13)),
                       leading: Text('${index + 1}', style: TextStyle(color: colorScheme.onSurfaceVariant)),
-                      onTap: () => _editNote(index),
+                      onTap: () => _showNoteDialog(index: index),
                     ),
                   ),
                 ),
       floatingActionButton: FloatingActionButton(
-        onPressed: _addNote,
+        onPressed: () => _showNoteDialog(),
         child: const Icon(Icons.add),
       ),
     );

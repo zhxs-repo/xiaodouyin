@@ -18,7 +18,6 @@ import 'data/repositories/play_history_repository.dart';
 import 'data/services/storage_service.dart';
 import 'data/services/file_service.dart';
 import 'data/services/online_api_service.dart';
-import 'data/services/audio_service.dart';
 import 'data/services/thumbnail_service.dart';
 import 'core/utils/route_observer.dart';
 import 'core/theme/app_theme.dart';
@@ -28,7 +27,6 @@ class App extends StatelessWidget {
   final StorageService storage;
   final FileService _fileService = FileService();
   final OnlineApiService _onlineApiService = OnlineApiService();
-  final AudioService _audioService = AudioService();
   final ThumbnailService _thumbnailService = ThumbnailService();
 
   App({super.key, required this.storage});
@@ -54,7 +52,7 @@ class App extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => FavoriteProvider(FavoriteRepository(storage))),
         ChangeNotifierProvider(create: (_) => DanmakuProvider()),
         ChangeNotifierProvider(create: (_) => SearchProvider(SearchRepository(storage))),
-        ChangeNotifierProvider(create: (_) => BeautyProvider(_fileService, _audioService)),
+        ChangeNotifierProvider(create: (_) => BeautyProvider(_fileService)),
         ChangeNotifierProvider(create: (_) => OnlineProvider(_onlineApiService)),
         ChangeNotifierProvider(create: (_) => TimerProvider(storage)),
         ChangeNotifierProvider(create: (_) => ResumeProvider(PlayHistoryRepository(storage))),

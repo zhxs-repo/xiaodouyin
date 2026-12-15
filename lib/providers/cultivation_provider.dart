@@ -107,6 +107,15 @@ class CultivationProvider extends ChangeNotifier {
     });
   }
 
+  /// 导入数据：覆盖修为进度并立即落盘
+  Future<void> importState({required int exp, required int realmIndex}) async {
+    _currentExp = exp;
+    _currentRealmIndex = realmIndex.clamp(0, CultivationRealm.realms.length - 1);
+    _dirty = false;
+    await _saveState();
+    notifyListeners();
+  }
+
   @override
   void dispose() {
     _expTimer?.cancel();

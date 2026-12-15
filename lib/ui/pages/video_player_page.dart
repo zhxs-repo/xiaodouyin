@@ -16,8 +16,6 @@ import '../../core/utils/platform_utils.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/text_effects.dart';
 import '../gestures/desktop_shortcuts.dart';
-import '../widgets/modern_progress_bar.dart' as modern;
-import '../widgets/danmaku_settings_sheet.dart';
 import '../../providers/video_player_provider.dart';
 import '../../providers/config_provider.dart';
 import '../../providers/favorite_provider.dart';
@@ -26,19 +24,23 @@ import '../../providers/timer_provider.dart';
 import '../../providers/resume_provider.dart';
 import '../../providers/device_provider.dart';
 import '../../data/repositories/video_repository.dart';
+import '../../data/services/danmaku_xml_parser.dart';
+import '../../data/services/subtitle_service.dart';
+import '../player/fullscreen_mixin.dart';
+import '../player/player_danmaku.dart';
+import '../player/player_pool.dart';
+import '../player/player_widgets.dart';
 import '../../data/services/file_service.dart';
-import '../../data/services/storage_service.dart';
 import '../../data/models/video_item.dart';
 import '../../data/models/app_config.dart';
 import '../../core/utils/toast_util.dart';
-import '../../core/constants/app_constants.dart';
-import '../../core/constants/storage_keys.dart';
 import '../../core/utils/route_observer.dart';
 import '../widgets/danmaku_overlay.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/real_time_counter.dart';
 import '../widgets/timer_display.dart';
-import '../widgets/progress_bar.dart' as custom;
+import '../widgets/modern_progress_bar.dart';
+import '../widgets/app_dialogs.dart';
 import '../widgets/playback_gesture_detector.dart';
 import 'video_list_page.dart';
 import 'notebook_page.dart';
@@ -53,12 +55,10 @@ class VideoPlayerPage extends StatefulWidget {
 }
 
 class _VideoPlayerPageState extends State<VideoPlayerPage>
-    with WidgetsBindingObserver, WindowListener, RouteAware implements PlayerShortcutHandler {
-  // --- LRU 播放器缓存（以视频路径为 key，列表变更/切模式后不会错位复用）---
-  static const int _maxCacheSize = 3;
-  final Map<String, _VideoPlayerEntry> _playerCache = {};
-  final List<String> _accessOrder = [];
-  final Set<String> _disposingPlayers = {};
+    with WidgetsBindingObserver, WindowListener, PlayerFullscreenMixin, RouteAware
+    implements PlayerShortcutHandler {
+  // --- LRU 播放器池（以视频路径为 key，列表变更/切模式后不会错位复用）---
+  late final PlayerPool<String> _players;
 
   // --- 控制器 ---
   final PreloadPageController _pageController = PreloadPageController();
@@ -70,7 +70,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   int _rotationState = 0; // 0=正常, 1=横屏1.8x, 2=横屏2.24x
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<bool>? _completedSubscription;
+  StreamSubscription<Duration>? _danmakuPositionSub;
   late final ResumeProvider _resumeProvider;
+  late final DanmakuProvider _danmaku;
+  // 当前已加载弹幕对应的视频路径与在途加载序号（快速滑动时丢弃过期结果）
+  String? _danmakuVideoPath;
+  int _danmakuSeq = 0;
 
   // --- 路由挂起 (被上层页面覆盖时释放播放器,重新露出时按记忆位置重建) ---
   Route? _observedRoute;
@@ -91,23 +96,23 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   // 鼠标位置 (用于桌面端检测)
   Offset? _lastMousePos;
 
-  // --- 横屏控制条布局 ---
-  // _isImmersiveLayout: 当前 UI 显示状态
-  // _immersiveLayoutOverride: 用户手动选择 (true=强制开, false=强制关, null=自动检测)
-  //                      持久化到 SharedPreferences,关闭 App 后保留
-  bool _isImmersiveLayout = false;
-  bool? _immersiveLayoutOverride;
-  static const Duration _immersiveLayoutThreshold = Duration(minutes: 5);
-
   // --- 音量 (桌面端) ---
   double _volume = 100;
   double _lastNonZeroVolume = 100;
-  bool _isFullscreen = false;
 
   @override
   void initState() {
     super.initState();
+    _players = PlayerPool<String>(
+      maxCacheSize: 3,
+      mediaOf: (path) => path,
+      onEntryCreated: (path, entry) => _loadSubtitles(entry.player, path),
+      onErrorChanged: (_, _) {
+        if (mounted) setState(() {});
+      },
+    );
     _resumeProvider = context.read<ResumeProvider>();
+    _danmaku = context.read<DanmakuProvider>();
     WidgetsBinding.instance.addObserver(this);
     if (PlatformUtils.isDesktop) {
       windowManager.addListener(this);
@@ -127,44 +132,6 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   @override
-  void onWindowEnterFullScreen() {
-    if (mounted && !_isFullscreen) {
-      setState(() => _isFullscreen = true);
-    }
-  }
-
-  @override
-  void onWindowLeaveFullScreen() {
-    if (mounted && _isFullscreen) {
-      setState(() => _isFullscreen = false);
-      // 恢复原窗口尺寸 (用户按 Esc 退出全屏时)
-      if (_preFullscreenSize != null) {
-        windowManager.setSize(_preFullscreenSize!);
-        if (_preFullscreenPosition != null) {
-          windowManager.setPosition(_preFullscreenPosition!);
-        }
-      }
-    }
-  }
-
-  /// 异步加载用户横屏布局偏好 (在 _loadVideos 开头调用,确保首屏渲染前完成)
-  Future<void> _loadImmersiveLayoutOverrideAsync() async {
-    final storage = await StorageService.getInstance();
-    if (!storage.containsKey(StorageKeys.immersiveLayoutOverride)) {
-      _immersiveLayoutOverride = null;
-      return;
-    }
-    _immersiveLayoutOverride = storage.getBool(StorageKeys.immersiveLayoutOverride);
-  }
-
-  /// 保存用户横屏布局偏好
-  Future<void> _saveImmersiveLayoutOverride(bool value) async {
-    _immersiveLayoutOverride = value;
-    final storage = await StorageService.getInstance();
-    await storage.setBool(StorageKeys.immersiveLayoutOverride, value);
-  }
-
-  @override
   void dispose() {
     appRouteObserver.unsubscribe(this);
     _suspendTimer?.cancel();
@@ -174,9 +141,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     }
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
+    _danmakuPositionSub?.cancel();
+    _danmaku.clearTimeline();
     _uiHideTimer?.cancel();
     _pageController.dispose();
-    _disposeAllPlayers();
+    _players.disposeAll();
     _resumeProvider.stopAutoSave();
     super.dispose();
   }
@@ -187,7 +156,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     _isAppActive = state == AppLifecycleState.resumed;
 
     if (!_isAppActive && wasActive) {
-      _pauseAllPlayers();
+      _players.pauseAll();
     } else if (_isAppActive && !wasActive) {
       final path = _currentPath;
       if (path != null) _playPlayer(path);
@@ -217,7 +186,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     final path = _currentPath;
     if (path == null) return;
 
-    final entry = _playerCache[path];
+    final entry = _players[path];
     _suspendedPath = path;
     _suspendedPosition = entry?.player.state.position;
     _suspendedWasPlaying = _isPlaying;
@@ -225,10 +194,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
     _playingSubscription?.cancel();
     _completedSubscription?.cancel();
+    _danmakuPositionSub?.cancel();
     _uiHideTimer?.cancel();
     _resumeProvider.stopAutoSave();
-    _pauseAllPlayers();
-    _disposeAllPlayers();
+    _players.pauseAll();
+    _players.disposeAll();
     if (mounted) {
       setState(() => _isPlaying = false);
     }
@@ -249,10 +219,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       return;
     }
 
-    await _managePlayerWindow(_currentPageIndex, context.read<VideoPlayerProvider>().displayPathList);
+    await _players.manageWindow(_currentPageIndex, context.read<VideoPlayerProvider>().displayPathList);
     if (!mounted) return;
     _playPlayer(path);
-    final entry = _playerCache[path];
+    final entry = _players[path];
     if (entry == null) return;
     if (!wasPlaying) entry.player.pause();
 
@@ -278,8 +248,6 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   // ==================== 视频加载 ====================
 
   Future<void> _loadVideos() async {
-    // 先加载横屏布局用户偏好,避免首屏闪烁
-    await _loadImmersiveLayoutOverrideAsync();
     if (!mounted) return;
     final config = context.read<ConfigProvider>().config;
     final fileService = FileService(customVideoDir: config.customVideoDir);
@@ -306,148 +274,44 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     return pathList[_currentPageIndex];
   }
 
-  _VideoPlayerEntry? get _currentEntry {
+  PlayerCacheEntry? get _currentEntry {
     final path = _currentPath;
-    return path == null ? null : _playerCache[path];
+    return path == null ? null : _players[path];
   }
 
-  _VideoPlayerEntry? _getOrCreatePlayer(String path) {
-    if (_playerCache.containsKey(path)) {
-      _touchPlayer(path);
-      return _playerCache[path]!;
-    }
-
-    try {
-      final player = Player(configuration: const PlayerConfiguration());
-      final controller = VideoController(player);
-      final entry = _VideoPlayerEntry(player, controller);
-      _playerCache[path] = entry;
-      _touchPlayer(path);
-      entry.errorSubscription = player.stream.error.listen((message) {
-        if (!mounted) return;
-        setState(() => entry.error = message.isEmpty ? null : message);
-      });
-      player.open(Media(path));
-      // 关键：open后立即暂停，防止预加载页自动播放产生多音频
-      player.pause();
-      // 加载字幕：同目录同名字幕 + 内封字幕
-      _loadSubtitles(player, path);
-      _enforceCacheLimit();
-      return entry;
-    } catch (e) {
-      debugPrint('创建播放器失败 path=$path: $e');
-      return null;
-    }
-  }
-
-  /// 加载字幕：1) 同目录同名字幕文件  2) 内封字幕自动选择
-  Future<void> _loadSubtitles(Player player, String videoPath) async {
-    // 1. 查找同目录同名字幕文件（.srt, .ass, .vtt, .ssa, .sub）
-    final videoFile = File(videoPath);
-    final videoDir = videoFile.parent.path;
-    final baseName = p.basenameWithoutExtension(videoFile.path);
-    const subtitleExts = ['.srt', '.ass', '.ssa', '.vtt', '.sub'];
-
-    for (final ext in subtitleExts) {
-      final subtitlePath = p.join(videoDir, '$baseName$ext');
-      final subtitleFile = File(subtitlePath);
-      if (await subtitleFile.exists()) {
-        player.setSubtitleTrack(SubtitleTrack.uri(subtitlePath));
-        return; // 找到第一个就使用
-      }
-    }
-
-    // 2. 没有外挂字幕时，尝试选择内封字幕的第一个轨道
-    // media_kit的libmpv后端会自动检测内封字幕轨道
-    // 等待播放器就绪后检查可用轨道（5秒超时保护）
-    try {
-      await player.stream.playing.firstWhere((p) => p).timeout(const Duration(seconds: 5));
-    } catch (_) { return; }
-    if (!mounted) return;
-    final tracks = player.state.tracks.subtitle;
-    // 排除 'auto' 和 'no' 这两个特殊轨道，找真实的内封字幕
-    final realTracks = tracks.where((t) => t.id != 'auto' && t.id != 'no').toList();
-    if (realTracks.isNotEmpty) {
-      // 优先选择 isDefault == true 的轨道，否则选第一个
-      final defaultTrack = realTracks.firstWhere(
-        (t) => t.isDefault == true,
-        orElse: () => realTracks.first,
+  /// 加载字幕：同目录同名字幕优先，其次内封默认字幕轨。
+  Future<void> _loadSubtitles(Player player, String videoPath) =>
+      SubtitleService.loadForLocalVideo(
+        player,
+        videoPath,
+        isActive: () => mounted,
       );
-      player.setSubtitleTrack(defaultTrack);
+
+  /// 自动加载与视频同名的 .xml 弹幕，没有则卸载上一首的弹幕
+  Future<void> _loadDanmakuFor(String videoPath) async {
+    if (_danmakuVideoPath == videoPath) return;
+    _danmakuVideoPath = videoPath;
+    final seq = ++_danmakuSeq;
+    final danmakus = await DanmakuXmlParser.loadForVideo(videoPath);
+    if (!mounted || seq != _danmakuSeq) return;
+    if (danmakus.isEmpty) {
+      _danmaku.clearTimeline();
+    } else {
+      _danmaku.loadTimeline(
+        danmakus,
+        sourcePath: DanmakuXmlParser.xmlPathFor(videoPath),
+      );
     }
   }
 
-  void _touchPlayer(String path) {
-    _accessOrder
-      ..remove(path)
-      ..add(path);
-  }
-
-  void _enforceCacheLimit() {
-    while (_playerCache.length > _maxCacheSize && _accessOrder.isNotEmpty) {
-      _removePlayer(_accessOrder.first);
-    }
-  }
-
-  Future<void> _managePlayerWindow(int currentPage, List<String> pathList) async {
-    if (pathList.isEmpty) return;
-    final windowStart = (currentPage - 1).clamp(0, pathList.length - 1);
-    final windowEnd = (currentPage + 1).clamp(0, pathList.length - 1);
-    final windowPaths = pathList.sublist(windowStart, windowEnd + 1).toSet();
-
-    final pathsToRemove = _playerCache.keys
-        .where((path) => !windowPaths.contains(path))
-        .toList();
-    for (final path in pathsToRemove) {
-      _removePlayer(path);
-    }
-
-    if (currentPage < pathList.length) {
-      _getOrCreatePlayer(pathList[currentPage]);
-      if (windowStart < currentPage) {
-        _getOrCreatePlayer(pathList[windowStart]);
-      }
-      if (windowEnd > currentPage) {
-        _getOrCreatePlayer(pathList[windowEnd]);
-      }
-    }
-  }
-
-  void _removePlayer(String path) {
-    if (_disposingPlayers.contains(path)) return;
-    _disposingPlayers.add(path);
-
-    try {
-      final entry = _playerCache.remove(path);
-      _accessOrder.remove(path);
-      if (entry != null) {
-        entry.errorSubscription?.cancel();
-        try { entry.player.pause(); } catch (_) {}
-        entry.player.dispose();
-      }
-    } finally {
-      _disposingPlayers.remove(path);
-    }
-  }
-
-  void _disposeAllPlayers() {
-    for (final entry in _playerCache.values) {
-      entry.errorSubscription?.cancel();
-      try { entry.player.dispose(); } catch (_) {}
-    }
-    _playerCache.clear();
-    _accessOrder.clear();
-    _disposingPlayers.clear();
-  }
-
-  void _pauseAllPlayers() {
-    for (final entry in _playerCache.values) {
-      try { entry.player.pause(); } catch (_) {}
-    }
-  }
+  Future<void> _pickDanmakuFile() => pickAndLoadDanmakuFile(
+    context,
+    _danmaku,
+    onBeforeLoad: () => _danmakuSeq++,
+  );
 
   void _playPlayer(String path) {
-    final entry = _playerCache[path];
+    final entry = _players[path];
     if (entry != null) {
       try {
         entry.player.play();
@@ -465,17 +329,19 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           if (!mounted || !completed) return;
           _handleVideoCompleted(entry.player);
         });
+        // 弹幕时间轴由当前播放器进度驱动
+        _danmakuPositionSub?.cancel();
+        _danmakuPositionSub = entry.player.stream.position.listen((position) {
+          _danmaku.syncTimeline(position.inMilliseconds / 1000.0);
+        });
+        _loadDanmakuFor(path);
       } catch (_) {}
       // 应用音量
       entry.player.setVolume(_volume);
     }
     // 倍速与音量一样跨页继承（对未缓存的路径会在下次播放时生效）
     final rate = context.read<VideoPlayerProvider>().playbackRate;
-    if (rate != 1.0) _playerCache[path]?.player.setRate(rate);
-    // 异步检测横屏布局
-    Future.delayed(const Duration(milliseconds: 500), () {
-      if (mounted) _checkImmersiveLayout();
-    });
+    if (rate != 1.0) _players[path]?.player.setRate(rate);
   }
 
   /// 处理视频结束事件 (根据 PlayMode 决定)
@@ -506,12 +372,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   Future<void> _initAndPlayVideo(String path) async {
-    _getOrCreatePlayer(path);
+    _players.getOrCreate(path);
     _playPlayer(path);
     // 续播：获取上次播放位置并跳转
     final resumePos = context.read<ResumeProvider>().getResumePosition(path);
     if (resumePos != null && resumePos.inSeconds > 0) {
-      final entry = _playerCache[path];
+      final entry = _players[path];
       if (entry != null) {
         // 等待播放器实际开始播放后再跳转（5秒超时保护）
         final sub = entry.player.stream.playing.firstWhere((p) => p)
@@ -522,7 +388,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       }
     }
     // 启动自动保存播放进度
-    final entry = _playerCache[path];
+    final entry = _players[path];
     if (entry != null) {
       context.read<ResumeProvider>().startAutoSave(
         path,
@@ -545,22 +411,17 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     final isFastScroll = (newIndex - previousIndex).abs() > 1;
 
     // 1. 暂停所有视频（确保只有一个音频在播放）
-    _pauseAllPlayers();
+    _players.pauseAll();
 
     // 2. 快速滑动：激进销毁非目标页播放器
     final pathList = vp.displayPathList;
     if (isFastScroll) {
       final targetPath = newIndex < pathList.length ? pathList[newIndex] : null;
-      final pathsToRemove = _playerCache.keys
-          .where((path) => path != targetPath)
-          .toList();
-      for (final path in pathsToRemove) {
-        _removePlayer(path);
-      }
+      _players.retainOnly(targetPath);
     }
 
     // 3. 管理滑动窗口（预加载页创建后处于暂停状态）
-    await _managePlayerWindow(newIndex, pathList);
+    await _players.manageWindow(newIndex, pathList);
     if (!mounted) return;
 
     // 4. 仅播放当前视频（预加载页保持暂停）
@@ -571,7 +432,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
     // 6. 更新续播自动保存目标
     if (newIndex < vp.displayList.length) {
-      final newEntry = _playerCache[pathList[newIndex]];
+      final newEntry = _players[pathList[newIndex]];
       if (newEntry != null) {
         context.read<ResumeProvider>().startAutoSave(
           vp.displayList[newIndex].path,
@@ -592,14 +453,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     }
   }
 
-  /// 单击：UI可见时切换播放/暂停，UI隐藏时恢复显示UI
+  /// 单击：切换播放/暂停并刷新 UI（底部区不再放播放按钮，播放状态只靠点击画面控制）
   void _onSingleTap() {
-    if (_isUiVisible) {
-      _togglePlayPause();
-      _resetUiHideTimer();
-    } else {
-      _showUi();
-    }
+    _togglePlayPause();
+    _showUi();
   }
 
   /// 显示UI并启动自动隐藏计时器
@@ -642,27 +499,16 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     _resetUiHideTimer();
   }
 
-  /// 检测当前视频是否应使用横屏布局 (duration >= 5 min 或宽屏)
-  /// 如果用户已手动设置覆盖 (_immersiveLayoutOverride != null),以用户选择为准
-  void _checkImmersiveLayout() {
-    final entry = _currentEntry;
-    if (entry == null) return;
-    final duration = entry.player.state.duration;
-    final width = entry.player.state.width ?? 0;
-    final height = entry.player.state.height ?? 0;
-    final isWideAspect = width > 0 && height > 0 && (width / height) > 1.0;
-    final autoDetected = duration >= _immersiveLayoutThreshold || isWideAspect;
-    // 优先使用用户手动选择,否则使用自动检测
-    final target = _immersiveLayoutOverride ?? autoDetected;
-    if (target != _isImmersiveLayout && mounted) {
-      setState(() => _isImmersiveLayout = target);
-    }
-  }
-
   // ==================== PlayerShortcutHandler 实现 ====================
 
   @override
   void togglePlayPause() => _togglePlayPause();
+
+  @override
+  void toggleFullscreen() => togglePlayerFullscreen();
+
+  @override
+  void exitFullscreen() => exitPlayerFullscreen();
 
   @override
   void seek(Duration delta) {
@@ -707,50 +553,6 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     });
     final entry = _currentEntry;
     entry?.player.setVolume(_volume);
-  }
-
-  // --- 桌面端窗口尺寸记忆 ---
-  Size? _preFullscreenSize;
-  Offset? _preFullscreenPosition;
-
-  @override
-  void toggleFullscreen() async {
-    final newValue = !_isFullscreen;
-    setState(() => _isFullscreen = newValue);
-    if (PlatformUtils.isDesktop) {
-      if (newValue) {
-        // 进入全屏: 保存当前窗口尺寸/位置
-        _preFullscreenSize = await windowManager.getSize();
-        _preFullscreenPosition = await windowManager.getPosition();
-      }
-      await windowManager.setFullScreen(newValue);
-      if (!newValue) {
-        // 退出全屏: 恢复原窗口尺寸
-        if (_preFullscreenSize != null) {
-          await windowManager.setSize(_preFullscreenSize!);
-          if (_preFullscreenPosition != null) {
-            await windowManager.setPosition(_preFullscreenPosition!);
-          }
-        }
-      }
-    }
-  }
-
-  @override
-  void exitFullscreen() async {
-    if (_isFullscreen) {
-      setState(() => _isFullscreen = false);
-      if (PlatformUtils.isDesktop) {
-        await windowManager.setFullScreen(false);
-        // 恢复原窗口尺寸
-        if (_preFullscreenSize != null) {
-          await windowManager.setSize(_preFullscreenSize!);
-          if (_preFullscreenPosition != null) {
-            await windowManager.setPosition(_preFullscreenPosition!);
-          }
-        }
-      }
-    }
   }
 
   @override
@@ -838,12 +640,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
               PreloadPageView.builder(
                 controller: _pageController,
                 scrollDirection: Axis.vertical,
-                physics: context.watch<ConfigProvider>().config.swipeAnimationEnabled ? const _QuickerScrollPhysics() : const BouncingScrollPhysics(),
+                physics: context.watch<ConfigProvider>().config.swipeAnimationEnabled ? const QuickerScrollPhysics() : const BouncingScrollPhysics(),
                 itemCount: vp.displayList.length,
                 preloadPagesCount: 1,
                 onPageChanged: (i) {
                   _onPageChanged(i);
-                  _checkImmersiveLayout();
                 },
                 itemBuilder: (context, index) {
                   return RepaintBoundary(
@@ -862,32 +663,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                     child: Stack(
                       children: [
                         _buildTopBar(vp),
-                        if (_isImmersiveLayout) _buildImmersiveControlBar(vp) else _buildBottomBar(vp),
-                        if (!_isImmersiveLayout) _buildRightActionBar(vp),
+                        _buildBottomBar(vp),
                         const Positioned(top: 60, right: 12, child: TimerDisplay()),
                       ],
-                    ),
-                  ),
-                ),
-
-              // 横屏布局: 中央播放/暂停 (显示时点击隐藏)
-              if (_isImmersiveLayout && !vp.isGestureMode)
-                Center(
-                  child: AnimatedOpacity(
-                    duration: AppTheme.durMedium,
-                    opacity: _isUiVisible && !_isPlaying ? 1.0 : 0.0,
-                    child: IgnorePointer(
-                      ignoring: !_isUiVisible || _isPlaying,
-                      child: GestureDetector(
-                        onTap: _togglePlayPause,
-                        child: GlassContainer(
-                          decoration: GlassDecoration.strong.copyWith(
-                            borderRadius: BorderRadius.circular(AppTheme.radiusFull),
-                          ),
-                          padding: const EdgeInsets.all(20),
-                          child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 56),
-                        ),
-                      ),
                     ),
                   ),
                 ),
@@ -917,7 +695,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         onHover: _onMouseMove,
         child: PlayerShortcutScope(
           handler: this,
-          isFullscreen: _isFullscreen,
+          isFullscreen: playerFullscreen,
           onShowUi: _showUi,
           child: body,
         ),
@@ -927,230 +705,21 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     return body;
   }
 
-  /// 横屏布局底部控制条 (类似 YouTube/Bilibili)
-  Widget _buildImmersiveControlBar(VideoPlayerProvider vp) {
-    final currentEntry = _currentEntry;
-    final config = context.watch<ConfigProvider>().config;
-
-    return Positioned(
-      bottom: 0, left: 0, right: 0,
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Colors.transparent, Colors.black],
-            stops: [0.0, 1.0],
-          ),
-        ),
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 36, 24, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // 视频信息
-                if (vp.currentVideo != null)
-                  IgnorePointer(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if ((vp.currentVideo!.bloggerName ?? '').isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
-                            child: Text(
-                              '@${vp.currentVideo!.bloggerName}',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: config.fontSize + 2,
-                                fontWeight: FontWeight.w700,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        TextEffects.build(
-                          text: vp.currentVideo!.fileName,
-                          effectType: config.textEffect,
-                          textColor: config.textColor,
-                          fontSize: config.fontSize,
-                          maxLines: 1,
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                // 现代进度条
-                modern.ModernProgressBar(
-                  player: currentEntry?.player,
-                  showTimeBubble: true,
-                  videoPath: vp.currentVideo?.path,
-                ),
-                const SizedBox(height: 8),
-                // 控件行: 播放/暂停在左,其余全部靠右
-                // 音量不再在行内放 Slider(避免与上方进度条视觉重复),
-                // 点击音量按钮弹出玻璃弹窗
-                Row(
-                  children: [
-                    IconButton(
-                      icon: Icon(_isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 28),
-                      color: Colors.white,
-                      onPressed: _togglePlayPause,
-                    ),
-                    const Spacer(),
-                    _GlassIconButton(
-                      icon: _volumeIcon(_volume),
-                      tooltip: '音量 ${_volume.toInt()}%',
-                      onPressed: _showVolumeSlider,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildSpeedButton(vp),
-                    const SizedBox(width: 8),
-                    _GlassIconButton(
-                      icon: _isFullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
-                      tooltip: _isFullscreen ? '退出全屏' : '全屏',
-                      onPressed: toggleFullscreen,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildMoreMenu(vp),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   void _showVolumeSlider() {
-    final currentEntry = _currentEntry;
-    if (currentEntry == null) return;
-    final colorScheme = Theme.of(context).colorScheme;
-
-    showDialog<void>(
-      context: context,
-      barrierColor: Colors.black54,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setLocal) {
-            return Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 320),
-                child: Material(
-                  color: Colors.transparent,
-                  child: GlassContainer(
-                    decoration: GlassDecoration.strong.copyWith(
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(_volumeIcon(_volume),
-                                color: Colors.white, size: 20),
-                            const SizedBox(width: 8),
-                            const Text(
-                              '音量',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const Spacer(),
-                            Text(
-                              '${_volume.toInt()}%',
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.7),
-                                fontSize: 13,
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            InkWell(
-                              onTap: () {
-                                setState(() {
-                                  _volume = 0;
-                                });
-                                setLocal(() {});
-                                currentEntry.player.setVolume(0);
-                              },
-                              child: const Padding(
-                                padding: EdgeInsets.all(4),
-                                child: Icon(Icons.volume_off_rounded,
-                                    color: Colors.white70, size: 18),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: SliderTheme(
-                                data: SliderTheme.of(context).copyWith(
-                                  trackHeight: 4,
-                                  thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 7),
-                                  overlayShape: SliderComponentShape.noOverlay,
-                                  activeTrackColor: colorScheme.primary,
-                                  inactiveTrackColor:
-                                      Colors.white.withValues(alpha: 0.2),
-                                  thumbColor: colorScheme.primary,
-                                ),
-                                child: Slider(
-                                  value: _volume,
-                                  min: 0,
-                                  max: 100,
-                                  onChanged: (v) {
-                                    setState(() => _volume = v);
-                                    if (v > 0) _lastNonZeroVolume = v;
-                                    setLocal(() {});
-                                    currentEntry.player.setVolume(v);
-                                  },
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            InkWell(
-                              onTap: () {
-                                setState(() {
-                                  _volume = 100;
-                                  _lastNonZeroVolume = 100;
-                                });
-                                setLocal(() {});
-                                currentEntry.player.setVolume(100);
-                              },
-                              child: const Padding(
-                                padding: EdgeInsets.all(4),
-                                child: Icon(Icons.volume_up_rounded,
-                                    color: Colors.white70, size: 18),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            );
-          },
-        );
+    final entry = _currentEntry;
+    if (entry == null) return;
+    showPlayerVolumeDialog(
+      context,
+      volume: _volume,
+      onChanged: (v) {
+        if (!mounted) return;
+        setState(() {
+          _volume = v;
+          if (v > 0) _lastNonZeroVolume = v;
+        });
+        entry.player.setVolume(v);
       },
     );
-  }
-
-  IconData _volumeIcon(double volume) {
-    if (volume <= 0) return Icons.volume_off_rounded;
-    if (volume < 33) return Icons.volume_mute_rounded;
-    if (volume < 66) return Icons.volume_down_rounded;
-    return Icons.volume_up_rounded;
   }
 
   static BoxFit _boxFitOf(VideoFitMode mode) {
@@ -1166,7 +735,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     }
   }
 
-  Widget _buildVideoLayerBody(_VideoPlayerEntry? entry, double saturation, BoxFit fit) {
+  Widget _buildVideoLayerBody(PlayerCacheEntry? entry, double saturation, BoxFit fit) {
     if (entry == null) {
       return const Center(child: CircularProgressIndicator(color: Colors.white));
     }
@@ -1184,7 +753,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   Widget _buildVideoPage(int index, String path, double saturation, BoxFit fit) {
     // 挂起期间不重建播放器，否则刚释放的实例会立刻被 build 创建回来
     if (_isSuspended) return const SizedBox.expand();
-    final entry = _getOrCreatePlayer(path);
+    final entry = _players.getOrCreate(path);
     final isCurrentPage = index == _currentPageIndex;
 
     // 非当前页不渲染Video widget，节省GPU资源
@@ -1299,7 +868,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     );
   }
 
-  Widget _buildPlaybackError(_VideoPlayerEntry entry, String fileName) {
+  Widget _buildPlaybackError(PlayerCacheEntry entry, String fileName) {
     return Positioned.fill(
       child: ColoredBox(
         color: Colors.black.withValues(alpha: 0.88),
@@ -1380,7 +949,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     if (current == null) return;
     final updated = vp.displayList.where((v) => v.path != current.path).toList();
     final targetIndex = updated.isEmpty ? 0 : _currentPageIndex.clamp(0, updated.length - 1);
-    _removePlayer(current.path);
+    _players.remove(current.path);
     vp.removeFromDisplay(current.path);
     if (!mounted) return;
     if (updated.isEmpty) {
@@ -1393,27 +962,45 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     _initAndPlayVideo(updated[targetIndex].path);
   }
 
+  /// 控制条背景。渐变单独放一层并 IgnorePointer：BoxDecoration.hitTest 对无圆角的
+  /// 矩形恒为 true，若让它包在内容外面，整条控制条的空白处都会吃掉点击，
+  /// 视频层"点画面切播放/暂停"就失效了。
+  Widget _barWithBackdrop({required List<Color> colors, required Widget child}) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: colors,
+                  stops: const [0.0, 1.0],
+                ),
+              ),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+
   Widget _buildTopBar(VideoPlayerProvider vp) {
     return Positioned(
       top: 0, left: 0, right: 0,
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Colors.black, Colors.transparent],
-            stops: [0.0, 1.0],
-          ),
-        ),
+      child: _barWithBackdrop(
+        colors: const [Colors.black, Colors.transparent],
         child: SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 6, 8, 12),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 // 列表/收藏模式时显示退出按钮，否则显示列表按钮
                 if (vp.isListMode || vp.isFavoriteMode)
-                  _GlassIconButton(
+                  PlayerGlassIconButton(
                     icon: Icons.arrow_back,
                     tooltip: vp.isFavoriteMode ? '退出收藏模式' : '退出列表模式',
                     onPressed: () {
@@ -1425,41 +1012,42 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                     },
                   )
                 else ...[
-                  _GlassIconButton(
+                  PlayerGlassIconButton(
                     icon: Icons.arrow_back,
                     tooltip: '返回',
                     onPressed: () => Navigator.pop(context),
                   ),
-                  _GlassIconButton(
-                    icon: Icons.list_rounded,
+                  const SizedBox(width: 8),
+                  PlayerGlassIconButton(
+                    icon: Icons.playlist_play_rounded,
                     tooltip: '视频列表',
                     onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const VideoListPage())),
                   ),
                 ],
-                // 模式标识
-                if (vp.isListMode || vp.isFavoriteMode)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: GlassContainer(
-                      decoration: GlassDecoration.subtle.copyWith(
-                        borderRadius: BorderRadius.circular(AppTheme.radiusFull),
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                      child: Text(
-                        vp.isFavoriteMode ? '收藏模式' : '列表模式',
-                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
-                      ),
+                if (vp.isListMode || vp.isFavoriteMode) ...[
+                  const SizedBox(width: 8),
+                  // 模式标识
+                  GlassContainer(
+                    decoration: GlassDecoration.subtle.copyWith(
+                      borderRadius: BorderRadius.circular(AppTheme.radiusFull),
                     ),
-                  )
-                else
-                  _GlassIconButton(
-                    icon: Icons.refresh_rounded,
-                    tooltip: '刷新',
-                    onPressed: _loadVideos,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    child: Text(
+                      vp.isFavoriteMode ? '收藏模式' : '列表模式',
+                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
+                    ),
                   ),
-                const Expanded(child: SizedBox.shrink()),
+                ],
+                const Spacer(),
                 IgnorePointer(child: RealTimeCounter()),
-                _GlassIconButton(
+                const SizedBox(width: 8),
+                PlayerGlassIconButton(
+                  icon: playerFullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                  tooltip: playerFullscreen ? '退出全屏' : '全屏',
+                  onPressed: toggleFullscreen,
+                ),
+                const SizedBox(width: 8),
+                PlayerGlassIconButton(
                   icon: Icons.settings_rounded,
                   tooltip: '视频设置',
                   onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const VideoSettingsPage())),
@@ -1472,64 +1060,65 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     );
   }
 
+  /// 底部区：右侧操作栏在上，下面是视频信息 + 进度条。
+  /// 右侧栏独立成块而不是与进度条并排，进度条才能占满整行宽度。
   Widget _buildBottomBar(VideoPlayerProvider vp) {
     final currentEntry = _currentEntry;
     final config = context.watch<ConfigProvider>().config;
 
     return Positioned(
       bottom: 0, left: 0, right: 0,
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Colors.transparent, Colors.black],
-            stops: [0.0, 1.0],
-          ),
-        ),
+      child: _barWithBackdrop(
+        colors: const [Colors.transparent, Colors.black],
         child: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 32, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: _buildRightActionBar(vp),
+                ),
+                const SizedBox(height: 8),
                 // 视频信息
                 if (vp.currentVideo != null)
-                  IgnorePointer(
-                    child: Opacity(
-                      opacity: config.nameOpacity,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if ((vp.currentVideo!.bloggerName ?? '').isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: Text(
-                                '@${vp.currentVideo!.bloggerName}',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: config.fontSize + 2,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                  Opacity(
+                    opacity: config.nameOpacity,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if ((vp.currentVideo!.bloggerName ?? '').isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              '@${vp.currentVideo!.bloggerName}',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: config.fontSize + 2,
+                                fontWeight: FontWeight.w700,
                               ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                          TextEffects.build(
-                            text: vp.currentVideo!.fileName,
-                            effectType: config.textEffect,
-                            textColor: config.textColor,
-                            fontSize: config.fontSize,
-                            maxLines: 1,
                           ),
-                        ],
-                      ),
+                        TextEffects.build(
+                          text: vp.currentVideo!.fileName,
+                          effectType: config.textEffect,
+                          textColor: config.textColor,
+                          fontSize: config.fontSize,
+                          maxLines: 1,
+                        ),
+                      ],
                     ),
                   ),
                 const SizedBox(height: 8),
-                // 进度条
-                custom.ProgressBar(player: currentEntry?.player),
+                // 进度条（含当前时间与总时长文本）
+                ModernProgressBar(
+                  player: currentEntry?.player,
+                  showTimeBubble: false,
+                ),
               ],
             ),
           ),
@@ -1538,62 +1127,56 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     );
   }
 
-  /// 右侧竖排操作栏（仿抖音布局）
+  /// 右侧竖排操作栏（仿抖音布局），常驻在底部区上方
   Widget _buildRightActionBar(VideoPlayerProvider vp) {
-    return Positioned(
-      right: 8,
-      bottom: MediaQuery.of(context).size.height * 0.18,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // 收藏红心
-          FavoriteButton(videoPath: vp.currentVideo?.path ?? '', index: vp.currentIndex),
-          const SizedBox(height: 16),
-          // 倍速
-          _buildSpeedButton(vp),
-          const SizedBox(height: 16),
-          // 旋转
-          _buildRightSideButton(
-            _rotationState == 0 ? Icons.screen_rotation : Icons.screen_lock_rotation,
-            _rotationState == 0 ? '横屏' : '恢复',
-            () => setState(() => _rotationState = (_rotationState + 1) % 3),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // 收藏红心
+        FavoriteButton(videoPath: vp.currentVideo?.path ?? '', index: vp.currentIndex),
+        const SizedBox(height: 8),
+        // 旋转
+        PlayerSideButton(
+          glass: true,
+          icon: _rotationState == 0 ? Icons.screen_rotation : Icons.screen_lock_rotation,
+          label: _rotationState == 0 ? '横屏' : '恢复',
+          onTap: () => setState(() => _rotationState = (_rotationState + 1) % 3),
+        ),
+        const SizedBox(height: 8),
+        // 弹幕开关
+        Consumer<DanmakuProvider>(
+          builder: (context, dp, _) => PlayerSideButton(
+            glass: true,
+            icon: Icons.subtitles,
+            label: dp.isEnabled ? '弹幕开' : '弹幕关',
+            onTap: () => dp.toggle(),
+            isActive: dp.isEnabled,
           ),
-          const SizedBox(height: 16),
-          // 弹幕开关
-          Consumer<DanmakuProvider>(
-            builder: (context, dp, _) => _buildRightSideButton(
-              Icons.subtitles,
-              dp.isEnabled ? '弹幕开' : '弹幕关',
-              () => dp.toggle(),
-              isActive: dp.isEnabled,
-            ),
-          ),
-          const SizedBox(height: 16),
-          // 更多操作（弹出菜单）
-          _buildMoreMenu(vp),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRightSideButton(IconData icon, String label, VoidCallback onTap, {bool isActive = false}) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          GlassContainer(
-            decoration: GlassDecoration.subtle.copyWith(
-              borderRadius: BorderRadius.circular(AppTheme.radiusFull),
-            ),
-            padding: const EdgeInsets.all(10),
-            child: Icon(icon, color: isActive ? colorScheme.primary : Colors.white, size: 22),
-          ),
-          const SizedBox(height: 4),
-          Text(label, style: TextStyle(color: isActive ? colorScheme.primary : Colors.white70, fontSize: 10, fontWeight: FontWeight.w500)),
-        ],
-      ),
+        ),
+        const SizedBox(height: 8),
+        // 弹幕设置
+        PlayerSideButton(
+          glass: true,
+          icon: Icons.tune_rounded,
+          label: '弹幕设置',
+          onTap: _showDanmakuSettings,
+        ),
+        const SizedBox(height: 8),
+        // 倍速
+        PlayerSpeedButton(
+          glass: true,
+          rate: vp.playbackRate,
+          onMenuOpen: _onMenuOpen,
+          onMenuClose: _onMenuClose,
+          onSelected: (rate) {
+            final entry = _currentEntry;
+            if (entry != null) entry.player.setRate(rate);
+            vp.setPlaybackRate(rate);
+          },
+        ),
+        const SizedBox(height: 8),
+        _buildMoreMenu(vp),
+      ],
     );
   }
 
@@ -1602,19 +1185,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       onPointerDown: (_) => _onMenuOpen(),
       child: PopupMenuButton<String>(
         onCanceled: _onMenuClose,
-        icon: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            GlassContainer(
-              decoration: GlassDecoration.subtle.copyWith(
-                borderRadius: BorderRadius.circular(AppTheme.radiusFull),
-              ),
-              padding: const EdgeInsets.all(10),
-              child: const Icon(Icons.more_horiz_rounded, color: Colors.white, size: 22),
-            ),
-            const SizedBox(height: 4),
-            const Text('更多', style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w500)),
-          ],
+        icon: GlassContainer(
+          decoration: GlassDecoration.subtle.copyWith(
+            borderRadius: BorderRadius.circular(AppTheme.radiusFull),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: const Icon(Icons.more_horiz_rounded, color: Colors.white, size: 22),
         ),
         onSelected: (value) {
           _onMenuClose();
@@ -1623,21 +1199,22 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         itemBuilder: (_) => [
         const PopupMenuItem(value: 'next', child: Text('下一个')),
         const PopupMenuItem(value: 'delete', child: Text('删除', style: TextStyle(color: Colors.red))),
+        // 音量只在桌面端菜单里出现（移动端上下滑动直接调音量）
+        if (PlatformUtils.isDesktop)
+          PopupMenuItem(
+            value: 'volume',
+            child: Row(
+              children: [
+                Icon(playerVolumeIcon(_volume), size: 18),
+                const SizedBox(width: 8),
+                Text('音量 ${_volume.toInt()}%'),
+              ],
+            ),
+          ),
         const PopupMenuItem(value: 'jump', child: Text('跳转')),
         const PopupMenuItem(value: 'timer', child: Text('定时器')),
         const PopupMenuItem(value: 'notebook', child: Text('笔记本')),
-        const PopupMenuItem(value: 'danmaku', child: Text('弹幕设置')),
         const PopupMenuItem(value: 'gesture', child: Text('手势模式')),
-        PopupMenuItem(
-          value: 'immersive_layout',
-          child: Row(
-            children: [
-              Icon(_isImmersiveLayout ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded, size: 18),
-              const SizedBox(width: 8),
-              const Text('横屏控制条布局'),
-            ],
-          ),
-        ),
         if (!vp.isFavoriteMode)
           const PopupMenuItem(value: 'favorite_mode', child: Text('收藏模式')),
         if (vp.isListMode || vp.isFavoriteMode)
@@ -1657,6 +1234,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       case 'delete':
         _showDeleteConfirm(vp);
         break;
+      case 'volume':
+        _showVolumeSlider();
+        break;
       case 'jump':
         _showJumpDialog(vp);
         break;
@@ -1666,17 +1246,8 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       case 'notebook':
         Navigator.push(context, MaterialPageRoute(builder: (_) => const NotebookPage()));
         break;
-      case 'danmaku':
-        _showDanmakuSettings();
-        break;
       case 'gesture':
         vp.enterGestureMode();
-        break;
-      case 'immersive_layout':
-        final newValue = !_isImmersiveLayout;
-        setState(() => _isImmersiveLayout = newValue);
-        // 持久化用户选择,关闭 App 后仍然记住
-        unawaited(_saveImmersiveLayoutOverride(newValue));
         break;
       case 'favorite_mode':
         final fp = context.read<FavoriteProvider>();
@@ -1700,89 +1271,46 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _showDanmakuSettings() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      isScrollControlled: true,
-      builder: (_) => const DanmakuSettingsSheet(),
-    );
+    showDanmakuSettingsSheet(context, onPickFile: _pickDanmakuFile);
   }
 
-  Widget _buildSpeedButton(VideoPlayerProvider vp) {
-    return Listener(
-      onPointerDown: (_) => _onMenuOpen(),
-      child: PopupMenuButton<double>(
-        onCanceled: _onMenuClose,
-        icon: GlassContainer(
-          decoration: GlassDecoration.subtle.copyWith(
-            borderRadius: BorderRadius.circular(AppTheme.radiusFull),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Text('${vp.playbackRate}x', style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-        ),
-        onSelected: (rate) {
-          _onMenuClose();
-          final entry = _currentEntry;
-          if (entry != null) {
-            entry.player.setRate(rate);
-          }
-          vp.setPlaybackRate(rate);
-        },
-        itemBuilder: (_) => AppConstants.playbackRates.map((r) =>
-          PopupMenuItem(value: r, child: Text('${r}x'))).toList(),
-      ),
-    );
-  }
-
-  void _showDeleteConfirm(VideoPlayerProvider vp) {
+  Future<void> _showDeleteConfirm(VideoPlayerProvider vp) async {
     final currentVideo = vp.currentVideo;
     if (currentVideo == null) return;
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除视频'),
-        content: Text('确定删除 "${currentVideo.fileName}" 吗？\n此操作不可撤销。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final deletedPath = currentVideo.path;
-              // 先释放播放器再删除文件：Windows 上占用中的文件无法删除
-              _removePlayer(deletedPath);
-              final config = context.read<ConfigProvider>().config;
-              final fileService = FileService(customVideoDir: config.customVideoDir);
-              final videoRepo = VideoRepository(fileService);
-              await videoRepo.deleteVideo(deletedPath);
-              if (!mounted) return;
-              final resume = context.read<ResumeProvider>();
-              final favorites = context.read<FavoriteProvider>();
-              resume.stopAutoSave();
-              await resume.clearRecord(deletedPath);
-              await favorites.removeFavorite(deletedPath);
-              if (!mounted) return;
-              vp.removeVideoEverywhere(deletedPath);
-              if (vp.displayList.isEmpty) {
-                _currentPageIndex = 0;
-                setState(() {});
-              } else {
-                _currentPageIndex = vp.currentIndex;
-                _pageController.jumpToPage(_currentPageIndex);
-                _initAndPlayVideo(vp.displayList[_currentPageIndex].path);
-              }
-              if (mounted) {
-                ToastUtil.show(context, '已删除 ${currentVideo.fileName}');
-                context.read<DeviceProvider>().vibrate();
-              }
-            },
-            child: const Text('删除', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
+    final confirmed = await showConfirmDialog(
+      context,
+      title: '删除视频',
+      content: '确定删除 "${currentVideo.fileName}" 吗？\n此操作不可撤销。',
+      confirmLabel: '删除',
+      destructive: true,
     );
+    if (!confirmed || !mounted) return;
+    final deletedPath = currentVideo.path;
+    // 先释放播放器再删除文件：Windows 上占用中的文件无法删除
+    _players.remove(deletedPath);
+    final config = context.read<ConfigProvider>().config;
+    final videoRepo = VideoRepository(FileService(customVideoDir: config.customVideoDir));
+    await videoRepo.deleteVideo(deletedPath);
+    if (!mounted) return;
+    final resume = context.read<ResumeProvider>();
+    final favorites = context.read<FavoriteProvider>();
+    resume.stopAutoSave();
+    await resume.clearRecord(deletedPath);
+    await favorites.removeFavorite(deletedPath);
+    if (!mounted) return;
+    vp.removeVideoEverywhere(deletedPath);
+    if (vp.displayList.isEmpty) {
+      _currentPageIndex = 0;
+      setState(() {});
+    } else {
+      _currentPageIndex = vp.currentIndex;
+      _pageController.jumpToPage(_currentPageIndex);
+      _initAndPlayVideo(vp.displayList[_currentPageIndex].path);
+    }
+    if (mounted) {
+      ToastUtil.show(context, '已删除 ${currentVideo.fileName}');
+      context.read<DeviceProvider>().vibrate();
+    }
   }
 
   void _showJumpDialog(VideoPlayerProvider vp) {
@@ -1907,9 +1435,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 spacing: 8,
                 runSpacing: 8,
                 children: [10, 20, 30, 60, 90, 120].map((m) => OutlinedButton(
-                  onPressed: () { tp.setTimer(m * 60); Navigator.pop(ctx); ToastUtil.show(context, '已设置${m}分钟定时'); },
+                  onPressed: () { tp.setTimer(m * 60); Navigator.pop(ctx); ToastUtil.show(context, '已设置$m分钟定时'); },
                   style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
-                  child: Text('${m}分'),
+                  child: Text('$m分'),
                 )).toList(),
               ),
             ],
@@ -2027,35 +1555,6 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 }
 
-// ==================== 自定义快速滚动物理 ====================
-
-class _QuickerScrollPhysics extends BouncingScrollPhysics {
-  const _QuickerScrollPhysics({super.parent});
-
-  @override
-  _QuickerScrollPhysics applyTo(ScrollPhysics? ancestor) {
-    return _QuickerScrollPhysics(parent: buildParent(ancestor));
-  }
-
-  @override
-  SpringDescription get spring => SpringDescription.withDampingRatio(
-    mass: 0.2,
-    stiffness: 300.0,
-    ratio: 1.1,
-  );
-}
-
-// ==================== 播放器条目 ====================
-
-class _VideoPlayerEntry {
-  final Player player;
-  final VideoController controller;
-  StreamSubscription<String>? errorSubscription;
-  String? error;
-
-  _VideoPlayerEntry(this.player, this.controller);
-}
-
 // ==================== 双击红心动画 ====================
 
 class _LikeAnimation {
@@ -2110,50 +1609,5 @@ class _LikeAnimationOverlay extends StatelessWidget {
         );
       }).toList(),
     );
-  }
-}
-
-// ==================== 玻璃图标按钮 ====================
-
-class _GlassIconButton extends StatefulWidget {
-  final IconData icon;
-  final String? tooltip;
-  final VoidCallback onPressed;
-
-  const _GlassIconButton({
-    required this.icon,
-    required this.onPressed,
-    this.tooltip,
-  });
-
-  @override
-  State<_GlassIconButton> createState() => _GlassIconButtonState();
-}
-
-class _GlassIconButtonState extends State<_GlassIconButton> {
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final button = GestureDetector(
-      onTapDown: (_) => setState(() => _pressed = true),
-      onTapCancel: () => setState(() => _pressed = false),
-      onTapUp: (_) => setState(() => _pressed = false),
-      onTap: widget.onPressed,
-      child: AnimatedScale(
-        scale: _pressed ? 0.9 : 1.0,
-        duration: AppTheme.durFast,
-        curve: AppTheme.curveStandard,
-        child: GlassContainer(
-          decoration: GlassDecoration.subtle.copyWith(
-            borderRadius: BorderRadius.circular(AppTheme.radiusFull),
-          ),
-          padding: const EdgeInsets.all(8),
-          child: Icon(widget.icon, color: Colors.white, size: 22),
-        ),
-      ),
-    );
-    if (widget.tooltip == null) return button;
-    return Tooltip(message: widget.tooltip!, child: button);
   }
 }

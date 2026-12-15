@@ -1,16 +1,14 @@
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/video_folder.dart';
-import '../../data/models/video_item.dart';
 import '../../data/repositories/video_repository.dart';
 import '../../data/services/file_service.dart';
 import '../../data/services/storage_service.dart';
-import '../../data/services/thumbnail_service.dart';
 import '../../providers/config_provider.dart';
+import '../widgets/video_poster_card.dart';
 import 'long_video_player_page.dart';
 
 /// 文件夹浏览：列出视频目录树里装着视频的文件夹（递归、限定深度），点击进入后按集连播
@@ -40,6 +38,9 @@ int folderColumnSnap(List<int> steps, int? preferred) {
 
 /// 海报墙列数：手机端保持窄屏可读，宽屏按 360dp 一列递增
 int posterColumnCount(double width) => (width / 360).floor().clamp(3, 8);
+
+/// 文件夹行高：各列数下都固定，内容在行内垂直居中
+const double folderRowHeight = 102;
 
 class _FolderHomePageState extends State<FolderHomePage> {
   List<VideoFolder> _folders = const [];
@@ -139,7 +140,9 @@ class _FolderHomePageState extends State<FolderHomePage> {
                     crossAxisCount: columnCount,
                     crossAxisSpacing: 8,
                     mainAxisSpacing: 8,
-                    childAspectRatio: columnCount <= 3 ? 3.2 : 2.0,
+                    // item 是定高横排，用 mainAxisExtent 固定高度；
+                    // 用 childAspectRatio 会让窄列（竖屏 3 列）高度被压到装不下两行文字
+                    mainAxisExtent: folderRowHeight,
                   ),
                   itemCount: _folders.length,
                   itemBuilder: (context, index) {
@@ -179,7 +182,6 @@ class FolderVideosPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
     final thumbnailEnabled =
         context.watch<ConfigProvider>().config.thumbnailLoadEnabled;
     return Scaffold(
@@ -193,74 +195,13 @@ class FolderVideosPage extends StatelessWidget {
           ),
         ],
       ),
-      body: GridView.builder(
-        padding: const EdgeInsets.all(6),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: posterColumnCount(MediaQuery.sizeOf(context).width),
-          crossAxisSpacing: 6,
-          mainAxisSpacing: 6,
-          childAspectRatio: 9 / 13,
-        ),
-        itemCount: folder.videos.length,
-        itemBuilder: (context, index) {
-          final video = folder.videos[index];
-          return GestureDetector(
-            onTap: () => _play(context, index),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppTheme.radiusM),
-              child: Container(
-                color: colorScheme.surfaceContainer,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (thumbnailEnabled)
-                      _Thumbnail(video: video)
-                    else
-                      Icon(Icons.videocam_rounded,
-                          color: colorScheme.onSurfaceVariant, size: 32),
-                    Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.transparent,
-                              Colors.transparent,
-                              Colors.black.withValues(alpha: 0.7),
-                            ],
-                            stops: const [0.0, 0.5, 1.0],
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Text(
-                          video.fileName,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            shadows: [
-                              Shadow(color: Colors.black54, blurRadius: 4)
-                            ],
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
+      body: VideoPosterGrid(
+        videos: folder.videos,
+        thumbnailEnabled: thumbnailEnabled,
+        crossAxisCount: posterColumnCount(MediaQuery.sizeOf(context).width),
+        titleBuilder: (video) => video.fileName,
+        titleMaxLines: 2,
+        onTap: (index) => _play(context, index),
       ),
     );
   }
@@ -328,50 +269,6 @@ class _FolderRow extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _Thumbnail extends StatelessWidget {
-  const _Thumbnail({required this.video});
-
-  final VideoItem video;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return FutureBuilder<Uint8List?>(
-      future: context.read<ThumbnailService>().getThumbnail(video.path),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Container(
-            color: colorScheme.surfaceContainerHigh,
-            child: Center(
-              child: SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color:
-                      colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
-                ),
-              ),
-            ),
-          );
-        }
-        final bytes = snapshot.data;
-        if (bytes == null) {
-          return Icon(Icons.videocam_rounded,
-              color: colorScheme.onSurfaceVariant, size: 32);
-        }
-        return Image.memory(
-          bytes,
-          fit: BoxFit.cover,
-          cacheWidth: 200,
-          errorBuilder: (_, _, _) => Icon(Icons.videocam_rounded,
-              color: colorScheme.onSurfaceVariant, size: 32),
-        );
-      },
     );
   }
 }

@@ -103,12 +103,6 @@ class FileService {
     } catch (_) { return []; }
   }
 
-  Future<List<String>> scanAudioFiles(String dirPath) async {
-    try {
-      return await _scanFiles(Directory(dirPath), AppConstants.audioExtensions);
-    } catch (_) { return []; }
-  }
-
   Future<String?> copyFileToVideoDir(String sourcePath) async {
     try {
       final videoDir = await _getVideoDir();
@@ -165,12 +159,6 @@ class FileService {
         await file.delete();
       }
     } catch (_) {}
-  }
-
-  Future<bool> fileExists(String filePath) async {
-    try {
-      return File(filePath).exists();
-    } catch (_) { return false; }
   }
 
   Future<Directory> _getOrCreateDir(String dirName) async {

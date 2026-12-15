@@ -7,19 +7,20 @@ import 'package:media_kit/media_kit.dart';
 import 'package:video_thumbnail/video_thumbnail.dart' as vt;
 import '../../core/theme/app_theme.dart';
 
-/// 现代播放器进度条
-/// 特性:
-/// 1. 缓冲条 (订阅 player.stream.buffer)
-/// 2. 拖动时高度动画 (4px → 6px)
-/// 3. 拖动 / hover 时时间气泡预览
-/// 4. 桌面端 hover 显示气泡 (通过 MouseRegion)
-/// 5. 移动端触摸时显示气泡
-/// 6. 拖动时长视频 (≥ 30s) 显示缩略图预览 (Phase 4)
+String _formatDuration(Duration d) {
+  final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return d.inHours > 0 ? '${d.inHours}:$m:$s' : '$m:$s';
+}
+
+const _tabular = [FontFeature.tabularFigures()];
+
+/// 现代播放器进度条：缓冲条、拖动放大、时间/缩略图气泡、章节刻度。
 class ModernProgressBar extends StatefulWidget {
   final Player? player;
   final double? width;
   final bool showTimeBubble;
-  final String? videoPath; // 缩略图需要视频路径
+  final String? videoPath;
 
   const ModernProgressBar({
     super.key,
@@ -34,34 +35,30 @@ class ModernProgressBar extends StatefulWidget {
 }
 
 class _ModernProgressBarState extends State<ModernProgressBar> {
+  static const int _maxThumbnailCache = 8;
+  static const int _thumbnailSize = 160;
+  static const int _maxCachedVideos = 12;
+  static final LinkedHashMap<String, Map<int, Uint8List>> _globalCache =
+      LinkedHashMap();
+
+  final LinkedHashMap<int, Uint8List> _thumbCache = LinkedHashMap();
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   Duration _buffer = Duration.zero;
   bool _isDragging = false;
   bool _isHovering = false;
-  double? _dragValue; // 0.0 - 1.0
-  double? _hoverValue; // 0.0 - 1.0
+  double? _dragValue;
+  double? _hoverValue;
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration>? _durationSub;
   StreamSubscription<Duration>? _bufferSub;
   Player? _currentPlayer;
   List<Duration> _chapters = const [];
   int _chapterSeq = 0;
-
-  // 缩略图 LRU 缓存 (Phase 4)
-  static const int _maxThumbnailCache = 8;
-  static const int _thumbnailSize = 160;
-  final LinkedHashMap<int, Uint8List> _thumbCache = LinkedHashMap();
-  int? _thumbnailRequestKey; // 当前正在请求的 key
+  int? _thumbnailRequestKey;
   Uint8List? _currentThumbnail;
   bool _isLoadingThumbnail = false;
   String? _currentVideoPath;
-
-  // 静态缓存,跨 widget 实例复用 (避免重复解码同一帧)
-  // 外层 key 是视频路径，必须同样设上限，否则每个拖动过进度条的视频都会永久留一份
-  static final LinkedHashMap<String, Map<int, Uint8List>> _globalCache =
-      LinkedHashMap();
-  static const int _maxCachedVideos = 12;
 
   @override
   void initState() {
@@ -89,8 +86,8 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
   void _listenToPlayer() {
     _currentPlayer = widget.player;
     _chapters = const [];
-    if (widget.player == null) return;
-    final p = widget.player!;
+    final p = widget.player;
+    if (p == null) return;
     _position = p.state.position;
     _duration = p.state.duration;
     _buffer = p.state.buffer;
@@ -99,7 +96,7 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
     });
     _durationSub = p.stream.duration.listen((dur) {
       if (!mounted) return;
-      // 时长跳变即 mpv 换了一个文件，此时章节列表才随文件头一起解析出来
+      // 时长跳变即 mpv 换了一个文件，章节列表才随文件头一起解析出来
       final switched =
           (dur.inMilliseconds - _duration.inMilliseconds).abs() > 1000;
       setState(() => _duration = dur);
@@ -125,21 +122,20 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
             : _position.inMilliseconds / _duration.inMilliseconds)
       : 0.0;
 
-  double get _bufferProgress {
-    if (_duration.inMilliseconds <= 0) return 0.0;
-    return (_buffer.inMilliseconds / _duration.inMilliseconds).clamp(0.0, 1.0);
-  }
+  double get _bufferProgress => _duration.inMilliseconds <= 0
+      ? 0.0
+      : (_buffer.inMilliseconds / _duration.inMilliseconds).clamp(0.0, 1.0);
 
   Duration _targetDuration(double v) => Duration(
     milliseconds: (v.clamp(0.0, 1.0) * _duration.inMilliseconds).round(),
   );
 
-  /// 读取 mpv 的真实章节；绝大多数本地视频没有章节信息，此时不画任何刻度
+  /// 读取 mpv 的真实章节；大多数本地视频没有章节信息，此时不画刻度。
   Future<void> _loadChapters() async {
     final platform = widget.player?.platform;
     if (platform is! NativePlayer) return;
     final seq = ++_chapterSeq;
-    List<Duration> chapters = const [];
+    var chapters = const <Duration>[];
     try {
       final decoded = jsonDecode(await platform.getProperty('chapter-list'));
       if (decoded is List) {
@@ -149,9 +145,7 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
               Duration(milliseconds: ((e['time'] as num) * 1000).round()),
         ];
       }
-    } catch (_) {
-      chapters = const [];
-    }
+    } catch (_) {}
     if (!mounted || seq != _chapterSeq) return;
     setState(() => _chapters = chapters);
   }
@@ -166,32 +160,22 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
     }
   }
 
-  /// 缩略图懒加载: 长视频 + 拖动时,按需生成
+  /// 缩略图懒加载：长视频拖动时按需生成，带本地/全局 LRU 缓存。
   void _maybeLoadThumbnail(Duration position) {
     final path = _currentVideoPath;
     if (path == null || path.isEmpty) return;
-    if (_duration < const Duration(seconds: 30)) return; // 短视频不显示
-
-    // 1) 命中本地/全局缓存
+    if (_duration < const Duration(seconds: 30)) return;
     final key = position.inSeconds;
     final local = _globalCache[path];
-    if (local != null && local.containsKey(key)) {
-      _currentThumbnail = local[key];
+    final cached = local?[key] ?? _thumbCache[key];
+    if (cached != null) {
+      _currentThumbnail = cached;
       _thumbnailRequestKey = key;
       return;
     }
-    if (_thumbCache.containsKey(key)) {
-      _currentThumbnail = _thumbCache[key];
-      _thumbnailRequestKey = key;
-      return;
-    }
-
-    // 2) 避免重复请求同一帧
     if (_thumbnailRequestKey == key && _isLoadingThumbnail) return;
     _thumbnailRequestKey = key;
     _isLoadingThumbnail = true;
-
-    // 3) 异步生成缩略图
     _loadThumbnail(path, key, position.inMilliseconds);
   }
 
@@ -207,7 +191,6 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
       );
       if (!mounted) return;
       if (data != null) {
-        // 命中或新写入都把该视频挪到末尾；超出上限时丢弃最久未用的一整个视频
         final cache = _globalCache.remove(path) ?? <int, Uint8List>{};
         cache[key] = data;
         while (cache.length > _maxThumbnailCache) {
@@ -223,7 +206,7 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
             _isLoadingThumbnail = false;
           });
         }
-      } else {
+      } else if (mounted) {
         setState(() => _isLoadingThumbnail = false);
       }
     } catch (_) {
@@ -231,13 +214,18 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
     }
   }
 
+  void _resetDrag() {
+    _isDragging = false;
+    _dragValue = null;
+    _currentThumbnail = null;
+    _thumbnailRequestKey = null;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final primary = Theme.of(context).colorScheme.primary;
     final showBubble = widget.showTimeBubble && (_isDragging || _isHovering);
-    final bubbleValue = _isDragging
-        ? (_dragValue ?? 0.0)
-        : (_hoverValue ?? 0.0);
+    final bubbleValue = _isDragging ? (_dragValue ?? 0.0) : (_hoverValue ?? 0.0);
     final showFullTrack = _isDragging || _isHovering;
     final isWide = widget.width != null && widget.width! > 480;
     final showThumbnail = _isDragging && _currentThumbnail != null;
@@ -249,9 +237,8 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
           onEnter: (_) => setState(() => _isHovering = true),
           onExit: (_) => setState(() => _isHovering = false),
           onHover: (e) => _onPointerMove(e, trackWidth),
-          // Listener 不进手势竞技场, 单独用它的话点击会原样穿透给外层的
-          // "点画面切播放/暂停" GestureDetector; 这里用 opaque + 空 onTap 在本层
-          // 吃掉点击, 真正的 seek 仍由下面的 Listener 负责
+          // Listener 不进手势竞技场，用 opaque + 空 onTap 吃掉点击，
+          // 避免穿透到外层的"点画面切播放/暂停"。
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () {},
@@ -259,29 +246,19 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
               onPointerDown: (e) {
                 setState(() {
                   _isDragging = true;
-                  _dragValue = (e.localPosition.dx / trackWidth).clamp(0.0, 1.0);
+                  _dragValue =
+                      (e.localPosition.dx / trackWidth).clamp(0.0, 1.0);
                 });
                 _maybeLoadThumbnail(_targetDuration(_dragValue ?? 0));
               },
               onPointerMove: (e) => _onPointerMove(e, trackWidth),
               onPointerUp: (e) {
-                if (_isDragging) {
-                  final v = (e.localPosition.dx / trackWidth).clamp(0.0, 1.0);
-                  widget.player?.seek(_targetDuration(v));
-                  setState(() {
-                    _isDragging = false;
-                    _dragValue = null;
-                    _currentThumbnail = null;
-                    _thumbnailRequestKey = null;
-                  });
-                }
+                if (!_isDragging) return;
+                final v = (e.localPosition.dx / trackWidth).clamp(0.0, 1.0);
+                widget.player?.seek(_targetDuration(v));
+                setState(_resetDrag);
               },
-              onPointerCancel: (e) => setState(() {
-                _isDragging = false;
-                _dragValue = null;
-                _currentThumbnail = null;
-                _thumbnailRequestKey = null;
-              }),
+              onPointerCancel: (_) => setState(_resetDrag),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -298,38 +275,19 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
                     clipBehavior: Clip.none,
                     alignment: Alignment.centerLeft,
                     children: [
-                      // 缓冲条
-                      Container(
-                        height: showFullTrack ? 6 : 4,
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                      ),
+                      _trackBar(Colors.white.withValues(alpha: 0.18), 1, showFullTrack),
                       FractionallySizedBox(
                         widthFactor: _bufferProgress,
-                        child: AnimatedContainer(
-                          duration: AppTheme.durFast,
-                          height: showFullTrack ? 6 : 4,
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.32),
-                            borderRadius: BorderRadius.circular(3),
-                          ),
+                        child: _trackBar(
+                          Colors.white.withValues(alpha: 0.32),
+                          1,
+                          showFullTrack,
                         ),
                       ),
-                      // 已播放
                       FractionallySizedBox(
                         widthFactor: _progress.clamp(0.0, 1.0),
-                        child: AnimatedContainer(
-                          duration: AppTheme.durFast,
-                          height: showFullTrack ? 6 : 4,
-                          decoration: BoxDecoration(
-                            color: colorScheme.primary,
-                            borderRadius: BorderRadius.circular(3),
-                          ),
-                        ),
+                        child: _trackBar(primary, 1, showFullTrack),
                       ),
-                      // Thumb
                       if (showFullTrack)
                         Positioned(
                           left: (_progress.clamp(0.0, 1.0) * trackWidth) - 7,
@@ -337,27 +295,27 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
                             width: 14,
                             height: 14,
                             decoration: BoxDecoration(
-                              color: colorScheme.primary,
+                              color: primary,
                               shape: BoxShape.circle,
                               boxShadow: [
                                 BoxShadow(
-                                  color: colorScheme.primary.withValues(
-                                    alpha: 0.4,
-                                  ),
+                                  color: primary.withValues(alpha: 0.4),
                                   blurRadius: 6,
                                 ),
                               ],
                             ),
                           ),
                         ),
-                      // 章节刻度：仅画文件里真实存在的章节
                       if (_chapters.isNotEmpty)
-                        ..._chapters.map((c) {
-                          final ratio = _duration.inMilliseconds > 0
-                              ? c.inMilliseconds / _duration.inMilliseconds
-                              : 0.0;
-                          return Positioned(
-                            left: (ratio.clamp(0.0, 1.0) * trackWidth) - 1,
+                        for (final c in _chapters)
+                          Positioned(
+                            left: (_duration.inMilliseconds > 0
+                                    ? (c.inMilliseconds /
+                                              _duration.inMilliseconds)
+                                          .clamp(0.0, 1.0)
+                                    : 0.0) *
+                                    trackWidth -
+                                1,
                             top: -3,
                             bottom: -3,
                             child: Container(
@@ -367,16 +325,11 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
                                 borderRadius: BorderRadius.circular(1),
                               ),
                             ),
-                          );
-                        }),
-                      // 时间气泡 / 缩略图气泡
+                          ),
                       if (showBubble)
                         Positioned(
-                          left:
-                              (bubbleValue.clamp(0.0, 1.0) * trackWidth).clamp(
-                                0.0,
-                                trackWidth - 60,
-                              ) -
+                          left: ((bubbleValue.clamp(0.0, 1.0) * trackWidth)
+                                      .clamp(0.0, trackWidth - 60)) -
                               28,
                           top: showThumbnail ? -110 : -36,
                           child: showThumbnail
@@ -385,9 +338,7 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
                                   duration: _targetDuration(bubbleValue),
                                   isLoading: _isLoadingThumbnail,
                                 )
-                              : _TimeBubble(
-                                  duration: _targetDuration(bubbleValue),
-                                ),
+                              : _TimeBubble(duration: _targetDuration(bubbleValue)),
                         ),
                     ],
                   ),
@@ -397,12 +348,12 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          _format(_position),
-                          style: _labelStyle(colorScheme),
+                          _formatDuration(_position),
+                          style: _labelStyle,
                         ),
                         Text(
-                          _format(_duration),
-                          style: _labelStyle(colorScheme),
+                          _formatDuration(_duration),
+                          style: _labelStyle,
                         ),
                       ],
                     ),
@@ -416,18 +367,20 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
     );
   }
 
-  TextStyle _labelStyle(ColorScheme cs) => TextStyle(
-    color: Colors.white.withValues(alpha: 0.75),
-    fontSize: 11,
-    fontFeatures: const [FontFeature.tabularFigures()],
+  Widget _trackBar(Color color, double opacity, bool expanded) => AnimatedContainer(
+    duration: AppTheme.durFast,
+    height: expanded ? 6 : 4,
+    decoration: BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(3),
+    ),
   );
 
-  String _format(Duration d) {
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    if (d.inHours > 0) return '${d.inHours}:$m:$s';
-    return '$m:$s';
-  }
+  static const TextStyle _labelStyle = TextStyle(
+    color: Color(0xBFFFFFFF),
+    fontSize: 11,
+    fontFeatures: _tabular,
+  );
 }
 
 class _TopRow extends StatelessWidget {
@@ -446,28 +399,23 @@ class _TopRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final style = TextStyle(
-      color: Colors.white.withValues(alpha: 0.85),
+    const style = TextStyle(
+      color: Color(0xD9FFFFFF),
       fontSize: 12,
-      fontFeatures: const [FontFeature.tabularFigures()],
+      fontFeatures: _tabular,
     );
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(_format(showTarget ? target : position), style: style),
+        Text(_formatDuration(showTarget ? target : position), style: style),
         Text(
-          showTarget ? '${_format(duration - target)} 剩余' : _format(duration),
+          showTarget
+              ? '${_formatDuration(duration - target)} 剩余'
+              : _formatDuration(duration),
           style: style.copyWith(color: colorScheme.onSurfaceVariant),
         ),
       ],
     );
-  }
-
-  String _format(Duration d) {
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    if (d.inHours > 0) return '${d.inHours}:$m:$s';
-    return '$m:$s';
   }
 }
 
@@ -477,9 +425,6 @@ class _TimeBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final m = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
-    final text = duration.inHours > 0 ? '${duration.inHours}:$m:$s' : '$m:$s';
     return IgnorePointer(
       child: GlassContainer(
         decoration: GlassDecoration.strong.copyWith(
@@ -487,12 +432,12 @@ class _TimeBubble extends StatelessWidget {
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         child: Text(
-          text,
+          _formatDuration(duration),
           style: const TextStyle(
             color: Colors.white,
             fontSize: 12,
             fontWeight: FontWeight.w600,
-            fontFeatures: [FontFeature.tabularFigures()],
+            fontFeatures: _tabular,
           ),
         ),
       ),
@@ -500,7 +445,7 @@ class _TimeBubble extends StatelessWidget {
   }
 }
 
-/// 缩略图气泡 (拖动时长视频时显示)
+/// 缩略图气泡（拖动长视频时显示）
 class _ThumbnailBubble extends StatelessWidget {
   final Uint8List imageData;
   final Duration duration;
@@ -514,9 +459,6 @@ class _ThumbnailBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final m = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
-    final text = duration.inHours > 0 ? '${duration.inHours}:$m:$s' : '$m:$s';
     return IgnorePointer(
       child: GlassContainer(
         decoration: GlassDecoration.strong.copyWith(
@@ -561,12 +503,12 @@ class _ThumbnailBubble extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
               child: Text(
-                text,
+                _formatDuration(duration),
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
-                  fontFeatures: [FontFeature.tabularFigures()],
+                  fontFeatures: _tabular,
                 ),
               ),
             ),

@@ -51,4 +51,10 @@ class FavoriteRepository {
     _favorites.removeWhere((f) => !pathSet.contains(f.filePath));
     await _save();
   }
+
+  /// 导入外部数据时整体替换收藏列表
+  Future<void> replaceAll(List<FavoriteItem> items) async {
+    _favorites = items;
+    await _save();
+  }
 }

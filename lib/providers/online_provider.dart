@@ -26,6 +26,7 @@ class OnlineProvider extends ChangeNotifier {
   // 图片水平滑动列表
   final List<String> _imageUrlList = [];
   String? _currentImageCategoryId;
+  String? _currentImageCategoryName;
   bool _isLoadingMoreImages = false;
   static const int _imageInitialCount = 6;
   static const int _imageKeepAhead = 2;
@@ -43,7 +44,9 @@ class OnlineProvider extends ChangeNotifier {
   List<String> get videoUrlList => _videoUrlList;
   int get currentVideoIndex => _currentVideoIndex;
   String? get currentCategoryId => _currentCategoryId;
+  String? get currentCategoryName => _currentCategoryName;
   String? get currentImageCategoryId => _currentImageCategoryId;
+  String? get currentImageCategoryName => _currentImageCategoryName;
   bool get isStreaming => _isStreaming;
   String? get streamingTitle => _streamingTitle;
   List<String> get imageUrlList => _imageUrlList;
@@ -54,7 +57,6 @@ class OnlineProvider extends ChangeNotifier {
     _imageCategories = _apiService.getImageCategories();
     notifyListeners();
   }
-
 
   /// 初始化视频滑动列表，预加载若干条
   Future<void> initVideoSwipeList(String categoryId, {String categoryName = ''}) async {
@@ -130,8 +132,9 @@ class OnlineProvider extends ChangeNotifier {
   }
 
   /// 初始化图片水平滑动列表：先出第一张，其余在后台补齐
-  Future<void> initImageSwipeList(String categoryId) async {
+  Future<void> initImageSwipeList(String categoryId, {String categoryName = ''}) async {
     _currentImageCategoryId = categoryId;
+    _currentImageCategoryName = categoryName;
     _imageUrlList.clear();
     _error = null;
     _isLoading = true;

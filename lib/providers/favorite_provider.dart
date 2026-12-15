@@ -49,7 +49,7 @@ class FavoriteProvider extends ChangeNotifier {
         final dir = await getApplicationSupportDirectory();
         final dataDir = Directory(p.join(dir.path, AppConstants.dataDirName));
         if (!await dataDir.exists()) await dataDir.create(recursive: true);
-        final fileName = '自动存档_收藏${count}个_${DateTime.now().millisecondsSinceEpoch}.json';
+        final fileName = '自动存档_收藏$count个_${DateTime.now().millisecondsSinceEpoch}.json';
         final file = File(p.join(dataDir.path, fileName));
         await file.writeAsString(jsonEncode(exportData));
       } catch (_) {
@@ -79,6 +79,13 @@ class FavoriteProvider extends ChangeNotifier {
 
   Future<void> calibrate(List<String> existingPaths) async {
     await _repository.calibrate(existingPaths);
+    notifyListeners();
+  }
+
+  /// 导入数据：整体替换收藏列表
+  Future<void> importFavorites(List<FavoriteItem> items) async {
+    await _repository.replaceAll(items);
+    _lastAutoSaveCount = items.length;
     notifyListeners();
   }
 

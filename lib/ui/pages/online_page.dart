@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../providers/online_provider.dart';
+import '../../core/constants/app_constants.dart';
 import '../../data/models/online_category.dart';
 import 'online_image_swipe_page.dart';
 import 'online_video_swipe_page.dart';
+import '../widgets/glass_entry_card.dart';
 
 class OnlinePage extends StatefulWidget {
   const OnlinePage({super.key});
@@ -24,89 +26,60 @@ class _OnlinePageState extends State<OnlinePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('在线模式'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.cast_connected),
-            tooltip: '串流播放（输入链接）',
-            onPressed: _showStreamingDialog,
-          ),
-        ],
-      ),
-      body: DefaultTabController(
-        length: 2,
-        child: Consumer<OnlineProvider>(
-          builder: (context, op, _) {
-            return Column(
-              children: [
-                const TabBar(tabs: [Tab(text: '视频'), Tab(text: '图片')]),
-                Expanded(
-                  child: TabBarView(children: [
-                    _buildCategoryGrid(op.videoCategories, CategoryType.video, op),
-                    _buildCategoryGrid(op.imageCategories, CategoryType.image, op),
-                  ]),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCategoryGrid(List<OnlineCategory> categories, CategoryType type, OnlineProvider op) {
     final colorScheme = Theme.of(context).colorScheme;
-    if (op.isLoading && categories.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (op.error != null && categories.isEmpty) {
-      return Center(child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
+    return Scaffold(
+      appBar: AppBar(title: const Text('在线模式')),
+      body: ListView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
         children: [
-          Text(op.error!, style: TextStyle(color: colorScheme.error)),
-          const SizedBox(height: 16),
-          ElevatedButton(onPressed: () => op.loadCategories(), child: const Text('重试')),
-        ],
-      ));
-    }
-    if (categories.isEmpty) {
-      return Center(child: Text('暂无分类', style: TextStyle(color: colorScheme.onSurfaceVariant)));
-    }
-    return GridView.builder(
-      padding: const EdgeInsets.all(12),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3, crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.2),
-      itemCount: categories.length,
-      itemBuilder: (context, index) {
-        final cat = categories[index];
-        return GestureDetector(
-          onTap: () => _onCategoryTap(cat),
-          child: Container(
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(12)),
-            child: Center(
-              child: Text(cat.name, style: TextStyle(color: colorScheme.onSurface, fontSize: 16, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
-            ),
+          GlassEntryCard(
+            icon: Icons.play_circle_outline,
+            title: '在线短视频',
+            subtitle: '随机短视频 · 播放页内可切换 16 个分类',
+            color: colorScheme.primary,
+            onTap: _openVideoFeed,
           ),
-        );
-      },
+          const SizedBox(height: 14),
+          GlassEntryCard(
+            icon: Icons.photo_library_outlined,
+            title: '在线图片',
+            subtitle: '随机壁纸 · 播放页内可切换 5 个分类',
+            color: colorScheme.tertiary,
+            onTap: _openImageFeed,
+          ),
+          const SizedBox(height: 14),
+          GlassEntryCard(
+            icon: Icons.cast_connected,
+            title: '网络串流',
+            subtitle: '输入 http(s)/rtmp/rtsp 链接或本地路径播放',
+            color: colorScheme.secondary,
+            onTap: _showStreamingDialog,
+          ),
+        ],
+      ),
     );
   }
 
-  void _onCategoryTap(OnlineCategory category) {
+  void _openVideoFeed() {
     final provider = context.read<OnlineProvider>();
-    if (category.type == CategoryType.video) {
-      provider.initVideoSwipeList(category.id, categoryName: category.name);
-      Navigator.push(context, MaterialPageRoute(
-        builder: (_) => OnlineVideoSwipePage(categoryName: category.name)));
-    } else {
-      provider.initImageSwipeList(category.id);
-      Navigator.push(context, MaterialPageRoute(
-        builder: (_) => OnlineImageSwipePage(categoryName: category.name)));
-    }
+    final category =
+        _categoryOf(provider.videoCategories, AppConstants.defaultVideoCategoryId);
+    provider.initVideoSwipeList(category.id, categoryName: category.name);
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => const OnlineVideoSwipePage()));
   }
+
+  void _openImageFeed() {
+    final provider = context.read<OnlineProvider>();
+    final category =
+        _categoryOf(provider.imageCategories, AppConstants.defaultImageCategoryId);
+    provider.initImageSwipeList(category.id, categoryName: category.name);
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => const OnlineImageSwipePage()));
+  }
+
+  OnlineCategory _categoryOf(List<OnlineCategory> categories, String id) =>
+      categories.firstWhere((c) => c.id == id, orElse: () => categories.first);
 
   void _showStreamingDialog() {
     showDialog<void>(
@@ -121,11 +94,9 @@ class _OnlinePageState extends State<OnlinePage> {
   }
 
   void _startStreaming(String url, String? title) {
-    final provider = context.read<OnlineProvider>();
-    provider.setStreamingUrl(url, title: title);
-    final displayTitle = title ?? '串流播放';
-    Navigator.push(context, MaterialPageRoute(
-      builder: (_) => OnlineVideoSwipePage(categoryName: displayTitle)));
+    context.read<OnlineProvider>().setStreamingUrl(url, title: title);
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => const OnlineVideoSwipePage()));
   }
 }
 

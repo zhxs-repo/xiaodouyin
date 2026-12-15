@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../../providers/resume_provider.dart';
 import '../../data/models/play_history.dart';
 import '../../core/utils/toast_util.dart';
+import '../widgets/app_dialogs.dart';
 
 class PlayHistoryPage extends StatelessWidget {
   const PlayHistoryPage({super.key});
@@ -92,28 +93,17 @@ class PlayHistoryPage extends StatelessWidget {
     );
   }
 
-  void _showClearAllConfirm(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (ctx) {
-        final colorScheme = Theme.of(ctx).colorScheme;
-        return AlertDialog(
-          title: const Text('清空历史'),
-          content: const Text('确定清空所有播放记录吗？'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-            TextButton(
-              onPressed: () async {
-                Navigator.pop(ctx);
-                await context.read<ResumeProvider>().clearAll();
-                if (context.mounted) ToastUtil.show(context, '已清空历史');
-              },
-              child: Text('清空', style: TextStyle(color: colorScheme.error)),
-            ),
-          ],
-        );
-      },
+  Future<void> _showClearAllConfirm(BuildContext context) async {
+    final confirmed = await showConfirmDialog(
+      context,
+      title: '清空历史',
+      content: '确定清空所有播放记录吗？',
+      confirmLabel: '清空',
+      destructive: true,
     );
+    if (!confirmed || !context.mounted) return;
+    await context.read<ResumeProvider>().clearAll();
+    if (context.mounted) ToastUtil.show(context, '已清空历史');
   }
 
   String _formatDuration(Duration d) {

@@ -2,10 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../data/models/app_config.dart';
 import '../../providers/config_provider.dart';
-import 'settings_page.dart';
 import '../widgets/settings_controls.dart';
 
-/// 播放画面与信息层相关设置（数据仍存于全局 AppConfig，对所有视频生效）
+/// 播放画面与信息层相关设置（存于全局 AppConfig；生效范围见页尾说明）
 class VideoSettingsPage extends StatelessWidget {
   const VideoSettingsPage({super.key});
 
@@ -21,16 +20,6 @@ class VideoSettingsPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: const Text('视频设置'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.settings_rounded),
-            tooltip: 'App 设置',
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const SettingsPage()),
-            ),
-          ),
-        ],
       ),
       body: Consumer<ConfigProvider>(
         builder: (context, cp, _) {
@@ -50,23 +39,6 @@ class VideoSettingsPage extends StatelessWidget {
                     onChanged: (v) => cp.updateField(
                       videoFit: VideoFitMode.values.firstWhere((e) => e.name == v),
                     ),
-                  ),
-                  SettingsSliderTile(
-                    label: '缩放比例',
-                    value: config.scale,
-                    min: 0.5, max: 3.0,
-                    valueText: config.scale.toStringAsFixed(2),
-                    onPreview: (v) => cp.updateFieldMemoryOnly(scale: v),
-                    onConfirm: (v) => cp.updateField(scale: v),
-                  ),
-                  SettingsSliderTile(
-                    label: '旋转角度',
-                    value: config.rotation,
-                    min: 0, max: 270,
-                    divisions: 3,
-                    valueText: '${config.rotation.toInt()}°',
-                    onPreview: (v) => cp.updateFieldMemoryOnly(rotation: v),
-                    onConfirm: (v) => cp.updateField(rotation: v),
                   ),
                   SettingsSliderTile(
                     label: '色彩饱和度',
@@ -132,7 +104,7 @@ class VideoSettingsPage extends StatelessWidget {
               const Padding(
                 padding: EdgeInsets.only(left: 4, top: 4),
                 child: Text(
-                  '以上参数对所有视频生效，返回播放页可实时预览',
+                  '画面填充与连播对本地短视频、长视频生效；色彩与文字类参数只在本地短视频播放页生效，在线视频/图片页不读取。返回播放页可实时预览。',
                   style: TextStyle(fontSize: 12),
                 ),
               ),

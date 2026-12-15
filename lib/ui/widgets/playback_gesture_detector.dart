@@ -4,7 +4,8 @@ import 'package:screen_brightness/screen_brightness.dart';
 import 'package:media_kit/media_kit.dart';
 import '../../core/theme/app_theme.dart';
 
-/// 移动端播放手势: 左侧竖向拖动 → 系统亮度 / 右侧竖向拖动 → 音量
+/// 移动端播放手势: 左上 1/3 区域竖向拖动 → 音量 / 右上 1/3 区域竖向拖动 → 系统亮度
+/// 其余区域不注册竖向拖动，保证上下滑动切视频能穿透到 PageView
 /// 桌面端不启用 (走 MouseRegion 唤出 UI 流程)
 class PlaybackGestureDetector extends StatefulWidget {
   final Widget child;
@@ -33,11 +34,11 @@ enum _GestureType { none, brightness, volume }
 class _PlaybackGestureDetectorState extends State<PlaybackGestureDetector>
     with WidgetsBindingObserver {
   _GestureType _activeGesture = _GestureType.none;
-  double? _startBrightness;
-  double? _startVolume;
   double _currentValue = 0; // 0-1 范围
   bool _showOverlay = false;
   Timer? _hideTimer;
+  // 本次拖动是否已产生位移: 亮度起点异步读取时,有位移后不再覆盖当前值
+  bool _hasDragged = false;
 
   // 防止对 player 的频繁 setVolume
   int _lastVolumeApplied = 0;
@@ -80,30 +81,25 @@ class _PlaybackGestureDetectorState extends State<PlaybackGestureDetector>
     });
   }
 
-  void _onVerticalDragStart(DragStartDetails details, Size size) {
-    final isLeft = details.localPosition.dx < size.width / 2;
-    _activeGesture = isLeft ? _GestureType.brightness : _GestureType.volume;
+  void _onVerticalDragStart(_GestureType type) {
+    _activeGesture = type;
+    _hasDragged = false;
 
-    if (_activeGesture == _GestureType.brightness) {
-      // 读取当前应用屏幕亮度作为起点
+    if (type == _GestureType.brightness) {
+      // 先用上次设定值兜底,保证异步读取返回前的位移也能正确累加
+      _currentValue = _userSetBrightness ?? 0.5;
       ScreenBrightness()
           .current
           .then((v) {
-            if (!mounted) return;
-            _startBrightness = v.clamp(0.0, 1.0);
-            _currentValue = _startBrightness!;
-            setState(() => _showOverlay = true);
+            if (!mounted || _hasDragged || _activeGesture != type) return;
+            setState(() => _currentValue = v.clamp(0.0, 1.0));
           })
-          .catchError((_) {
-            if (!mounted) return;
-            _startBrightness = 0.5;
-            _currentValue = 0.5;
-            setState(() => _showOverlay = true);
-          });
+          // 读取失败时保留兜底起点
+          .catchError((_) {});
+      setState(() => _showOverlay = true);
     } else {
       final current = widget.player?.state.volume ?? 0.0;
-      _startVolume = current / 100.0;
-      _currentValue = _startVolume!;
+      _currentValue = (current / 100.0).clamp(0.0, 1.0);
       _lastVolumeApplied = current.round();
       setState(() => _showOverlay = true);
     }
@@ -111,8 +107,9 @@ class _PlaybackGestureDetectorState extends State<PlaybackGestureDetector>
 
   void _onVerticalDragUpdate(DragUpdateDetails details, Size size) {
     if (_activeGesture == _GestureType.none) return;
-    // 屏幕高度的 1/3 拖动对应 1.0 变化量 (更灵敏)
-    final sensitivity = size.height / 3 / 100.0; // 每像素对应的值变化
+    _hasDragged = true;
+    // 屏幕高度的 1/3 拖动对应 0→1 的完整变化量
+    final sensitivity = 3.0 / size.height;
     final delta = -details.primaryDelta! * sensitivity;
     final newValue = (_currentValue + delta).clamp(0.0, 1.0);
     if ((newValue - _currentValue).abs() < 0.001) return;
@@ -138,9 +135,25 @@ class _PlaybackGestureDetectorState extends State<PlaybackGestureDetector>
       ScreenBrightness().setScreenBrightness(_currentValue);
     }
     _activeGesture = _GestureType.none;
-    _startBrightness = null;
-    _startVolume = null;
     _startOverlay();
+  }
+
+  Widget _buildVerticalZone(_GestureType type, Size size) {
+    final zoneWidth = size.width / 2;
+    final zoneHeight = size.height / 3;
+    return Positioned(
+      top: 0,
+      left: type == _GestureType.volume ? 0 : null,
+      right: type == _GestureType.volume ? null : 0,
+      width: zoneWidth,
+      height: zoneHeight,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragStart: (_) => _onVerticalDragStart(type),
+        onVerticalDragUpdate: (d) => _onVerticalDragUpdate(d, size),
+        onVerticalDragEnd: _onVerticalDragEnd,
+      ),
+    );
   }
 
   void _onDoubleTap() {
@@ -158,33 +171,18 @@ class _PlaybackGestureDetectorState extends State<PlaybackGestureDetector>
         final size = constraints.biggest;
         return Stack(
           children: [
-            // 左侧亮度手势
+            // 全屏点击/横滑层：不注册竖向拖动，其余区域的上滑可穿透给 PageView 切视频
             Positioned.fill(
-              left: 0,
-              right: size.width / 2,
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTap: _onSingleTap,
                 onDoubleTap: _onDoubleTap,
                 onHorizontalDragEnd: widget.onHorizontalDragEnd,
-                onVerticalDragStart: (d) => _onVerticalDragStart(d, size),
-                onVerticalDragUpdate: (d) => _onVerticalDragUpdate(d, size),
-                onVerticalDragEnd: _onVerticalDragEnd,
               ),
             ),
-            // 右侧音量手势
-            Positioned.fill(
-              left: size.width / 2,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: _onSingleTap,
-                onDoubleTap: _onDoubleTap,
-                onHorizontalDragEnd: widget.onHorizontalDragEnd,
-                onVerticalDragStart: (d) => _onVerticalDragStart(d, size),
-                onVerticalDragUpdate: (d) => _onVerticalDragUpdate(d, size),
-                onVerticalDragEnd: _onVerticalDragEnd,
-              ),
-            ),
+            // 左上音量 / 右上亮度
+            _buildVerticalZone(_GestureType.volume, size),
+            _buildVerticalZone(_GestureType.brightness, size),
             // 内容
             widget.child,
             // 浮层

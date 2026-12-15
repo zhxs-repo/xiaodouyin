@@ -1,14 +1,11 @@
 import 'package:flutter/material.dart';
-import 'video_player_page.dart';
-import 'long_video_player_page.dart';
-import 'beauty_page.dart';
-import 'online_page.dart';
 
+/// 密码校验页：校验通过时以 true 返回，取消/返回时为 null
 class PasswordPage extends StatefulWidget {
-  final String mode;
+  final String label;
   final String password;
 
-  const PasswordPage({super.key, required this.mode, required this.password});
+  const PasswordPage({super.key, required this.label, required this.password});
 
   @override
   State<PasswordPage> createState() => _PasswordPageState();
@@ -16,20 +13,8 @@ class PasswordPage extends StatefulWidget {
 
 class _PasswordPageState extends State<PasswordPage> {
   String _input = '';
-  String _modeLabel = '';
   int _errorCount = 0;
   bool _isLocked = false; // 错误次数过多时锁定输入
-
-  @override
-  void initState() {
-    super.initState();
-    switch (widget.mode) {
-      case 'video': _modeLabel = '短视频模式'; break;
-      case 'longvideo': _modeLabel = '长视频模式'; break;
-      case 'beauty': _modeLabel = '美图模式'; break;
-      case 'online': _modeLabel = '在线模式'; break;
-    }
-  }
 
   void _onDigitPress(String digit) {
     if (_isLocked) return;
@@ -43,7 +28,7 @@ class _PasswordPageState extends State<PasswordPage> {
   void _onConfirm() {
     if (_isLocked) return;
     if (_input == widget.password) {
-      _navigateToMode();
+      Navigator.pop(context, true);
     } else {
       _errorCount++;
       setState(() => _input = '');
@@ -67,18 +52,6 @@ class _PasswordPageState extends State<PasswordPage> {
     }
   }
 
-  void _navigateToMode() {
-    Widget page;
-    switch (widget.mode) {
-      case 'video': page = const VideoPlayerPage(); break;
-      case 'longvideo': page = const LongVideoPlayerPage(); break;
-      case 'beauty': page = const BeautyPage(); break;
-      case 'online': page = const OnlinePage(); break;
-      default: page = const VideoPlayerPage();
-    }
-    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => page));
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -100,14 +73,14 @@ class _PasswordPageState extends State<PasswordPage> {
                           onPressed: () => Navigator.pop(context),
                         ),
                         const Spacer(),
-                        Text(_modeLabel, style: const TextStyle(fontSize: 28, color: Colors.white, fontWeight: FontWeight.bold)),
+                        Text(widget.label, style: const TextStyle(fontSize: 28, color: Colors.white, fontWeight: FontWeight.bold)),
                         const Spacer(),
                         const SizedBox(width: 48),
                       ],
                     ),
                   ),
                   const SizedBox(height: 40),
-                  Text('请输入密码', style: TextStyle(fontSize: 16, color: Colors.white54)),
+                  Text('请输入当前密码', style: TextStyle(fontSize: 16, color: Colors.white54)),
                   const SizedBox(height: 20),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,

@@ -31,8 +31,6 @@ dependencies:
   flutter:
     sdk: flutter
 
-  cupertino_icons: ^1.0.8
-
   # 视频播放
   media_kit: ^1.1.11
   media_kit_video: ^1.2.5
@@ -64,15 +62,6 @@ dependencies:
 
   # 缩略图生成
   video_thumbnail: ^0.5.3
-
-  # 音频播放
-  audioplayers: ^6.1.0
-
-  # 分享/导出
-  share_plus: ^12.0.2
-
-  # 瀑布流布局
-  flutter_staggered_grid_view: ^0.7.0
 
   # 电池信息
   battery_plus: ^6.1.0

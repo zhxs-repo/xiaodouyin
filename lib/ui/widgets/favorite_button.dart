@@ -69,8 +69,6 @@ class _HeartbeatIconButtonState extends State<_HeartbeatIconButton> with SingleT
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final isDark = colorScheme.brightness == Brightness.dark;
     return GestureDetector(
       onTap: _onTap,
       behavior: HitTestBehavior.opaque,
@@ -80,7 +78,8 @@ class _HeartbeatIconButtonState extends State<_HeartbeatIconButton> with SingleT
           decoration: GlassDecoration.subtle.copyWith(
             borderRadius: BorderRadius.circular(AppTheme.radiusFull),
           ),
-          padding: const EdgeInsets.all(10),
+          // 与右侧栏其它按钮的紧凑边距一致（_buildRightSideButton 用 horizontal 10 / vertical 7）
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
           child: AnimatedBuilder(
             animation: _heartbeat,
             builder: (context, child) {
@@ -95,7 +94,8 @@ class _HeartbeatIconButtonState extends State<_HeartbeatIconButton> with SingleT
               child: Icon(
                 widget.isActive ? Icons.favorite_rounded : Icons.favorite_outline_rounded,
                 key: ValueKey(widget.isActive),
-                color: widget.isActive ? Colors.redAccent : (isDark ? Colors.white : colorScheme.onSurface),
+                // 两处调用都在视频画面上，未收藏态固定白色，与右侧栏其它玻璃按钮一致
+                color: widget.isActive ? Colors.redAccent : Colors.white,
                 size: 24,
               ),
             ),

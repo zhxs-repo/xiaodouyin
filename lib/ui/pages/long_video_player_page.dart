@@ -1,11 +1,8 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
-import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/constants/storage_keys.dart';
@@ -20,14 +17,17 @@ import '../../data/repositories/play_history_repository.dart';
 import '../../data/repositories/video_repository.dart';
 import '../../data/services/danmaku_xml_parser.dart';
 import '../../data/services/file_service.dart';
+import '../../data/services/subtitle_service.dart';
 import '../../data/services/storage_service.dart';
 import '../../providers/config_provider.dart';
 import '../../providers/danmaku_provider.dart';
 import '../../providers/favorite_provider.dart';
 import '../../providers/resume_provider.dart';
 import '../gestures/desktop_shortcuts.dart';
+import '../player/fullscreen_mixin.dart';
+import '../widgets/glass_panel.dart';
+import '../player/player_danmaku.dart';
 import '../widgets/danmaku_overlay.dart';
-import '../widgets/danmaku_settings_sheet.dart';
 import '../widgets/modern_progress_bar.dart' as modern;
 
 /// 长视频模式：单个 mpv 实例 + mpv 原生播放列表。
@@ -52,17 +52,10 @@ class LongVideoPlayerPage extends StatefulWidget {
 }
 
 class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
-    with WidgetsBindingObserver, WindowListener, RouteAware
+    with WidgetsBindingObserver, WindowListener, PlayerFullscreenMixin, RouteAware
     implements PlayerShortcutHandler {
   /// 单个实例的 demuxer 缓存，比默认 32MB 收敛一半
   static const int _demuxerCacheBytes = 16 * 1024 * 1024;
-  static const List<String> _subtitleExts = [
-    '.srt',
-    '.ass',
-    '.ssa',
-    '.vtt',
-    '.sub',
-  ];
   static const Duration _uiHideDelay = Duration(seconds: 4);
 
   late final Player _player;
@@ -88,9 +81,6 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
   double _volume = 100;
   double _lastNonZeroVolume = 100;
   double _rate = 1.0;
-  bool _isFullscreen = false;
-  Size? _preFullscreenSize;
-  Offset? _preFullscreenPosition;
 
   bool _wasPlayingBeforeSuspend = false;
   bool _wasPlayingBeforeBlur = false;
@@ -360,58 +350,17 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
     }
   }
 
-  Future<void> _pickDanmakuFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['xml'],
-      dialogTitle: '选择弹幕文件',
-    );
-    final path = result == null || result.files.isEmpty
-        ? null
-        : result.files.first.path;
-    if (path == null) return;
-
-    final danmakus = await DanmakuXmlParser.loadFile(path);
-    if (!mounted) return;
-    if (danmakus.isEmpty) {
-      _showToast('该文件未解析到弹幕');
-      return;
-    }
-    _danmaku.loadTimeline(danmakus, sourcePath: path);
-    _showToast('已加载 ${danmakus.length} 条弹幕');
-  }
+  Future<void> _pickDanmakuFile() => pickAndLoadDanmakuFile(context, _danmaku);
 
   /// 加载字幕：同目录同名字幕优先，其次内封默认轨道
-  Future<void> _loadSubtitles(String videoPath) async {
+  Future<void> _loadSubtitles(String videoPath) {
     final seq = ++_subtitleSeq;
-    // 换集时先关闭上一集遗留的外挂字幕
-    _player.setSubtitleTrack(SubtitleTrack.no());
-    final file = File(videoPath);
-    final baseName = p.basenameWithoutExtension(file.path);
-    for (final ext in _subtitleExts) {
-      final subtitle = File(p.join(file.parent.path, '$baseName$ext'));
-      if (!await subtitle.exists()) continue;
-      if (!mounted || _subtitleSeq != seq) return;
-      _player.setSubtitleTrack(SubtitleTrack.uri(subtitle.path));
-      return;
-    }
-    try {
-      await _player.stream.playing
-          .firstWhere((playing) => playing)
-          .timeout(const Duration(seconds: 5), onTimeout: () => false);
-    } catch (_) {
-      return;
-    }
-    if (!mounted || _subtitleSeq != seq) return;
-    final realTracks = _player.state.tracks.subtitle
-        .where((track) => track.id != 'auto' && track.id != 'no')
-        .toList();
-    if (realTracks.isEmpty) return;
-    final track = realTracks.firstWhere(
-      (t) => t.isDefault == true,
-      orElse: () => realTracks.first,
+    return SubtitleService.loadForLocalVideo(
+      _player,
+      videoPath,
+      clearExisting: true,
+      isActive: () => mounted && _subtitleSeq == seq,
     );
-    _player.setSubtitleTrack(track);
   }
 
   // ==================== 播放控制 ====================
@@ -501,51 +450,15 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
   void togglePlayPause() => _togglePlayPause();
 
   @override
+  void toggleFullscreen() => togglePlayerFullscreen();
+
+  @override
+  void exitFullscreen() => exitPlayerFullscreen();
+
+  @override
   void showUi() => _showUi();
 
   // ==================== 全屏 / 生命周期 / 路由 ====================
-
-  @override
-  void toggleFullscreen() async {
-    final newValue = !_isFullscreen;
-    setState(() => _isFullscreen = newValue);
-    if (!PlatformUtils.isDesktop) return;
-    if (newValue) {
-      _preFullscreenSize = await windowManager.getSize();
-      _preFullscreenPosition = await windowManager.getPosition();
-    }
-    await windowManager.setFullScreen(newValue);
-    if (!newValue && _preFullscreenSize != null) {
-      await windowManager.setSize(_preFullscreenSize!);
-      if (_preFullscreenPosition != null) {
-        await windowManager.setPosition(_preFullscreenPosition!);
-      }
-    }
-  }
-
-  @override
-  void exitFullscreen() async {
-    if (!_isFullscreen) return;
-    setState(() => _isFullscreen = false);
-    if (!PlatformUtils.isDesktop) return;
-    await windowManager.setFullScreen(false);
-    if (_preFullscreenSize != null) {
-      await windowManager.setSize(_preFullscreenSize!);
-      if (_preFullscreenPosition != null) {
-        await windowManager.setPosition(_preFullscreenPosition!);
-      }
-    }
-  }
-
-  @override
-  void onWindowEnterFullScreen() {
-    if (mounted && !_isFullscreen) setState(() => _isFullscreen = true);
-  }
-
-  @override
-  void onWindowLeaveFullScreen() {
-    if (mounted && _isFullscreen) setState(() => _isFullscreen = false);
-  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -617,7 +530,7 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
       backgroundColor: Colors.black,
       body: PlayerShortcutScope(
         handler: this,
-        isFullscreen: _isFullscreen,
+        isFullscreen: playerFullscreen,
         onShowUi: _showUi,
         child: body,
       ),
@@ -688,9 +601,9 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
                   size: 72,
                 ),
               ),
-            if (_showPlaylist) _buildPlaylistScrim(),
             _buildTopBar(current, uiOpacity),
             _buildBottomBar(current, uiOpacity),
+            if (_showPlaylist) _buildPlaylistScrim(),
             if (_showPlaylist) _buildPlaylistPanel(),
           ],
         ),
@@ -752,15 +665,7 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
   );
 
   void _showDanmakuSettings() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      isScrollControlled: true,
-      builder: (_) => DanmakuSettingsSheet(onPickFile: _pickDanmakuFile),
-    );
+    showDanmakuSettingsSheet(context, onPickFile: _pickDanmakuFile);
   }
 
   Widget _buildTopBar(VideoItem current, double opacity) {
@@ -922,28 +827,8 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
                             onChangeEnd: (_) => _resetUiHideTimer(),
                           ),
                         ),
-                      ] else
-                        IconButton(
-                          onPressed: toggleMute,
-                          icon: Icon(
-                            _volume == 0 ? Icons.volume_off : Icons.volume_up,
-                            color: Colors.white,
-                          ),
-                          tooltip: '静音',
-                        ),
+                      ],
                       const Spacer(),
-                      StreamBuilder<Duration>(
-                        stream: _player.stream.position,
-                        builder: (context, snapshot) => Text(
-                          '${_formatDuration(snapshot.data ?? Duration.zero)} / '
-                          '${_formatDuration(_player.state.duration)}',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
                       Consumer<DanmakuProvider>(
                         builder: (context, dp, _) => IconButton(
                           onPressed: _showDanmakuSettings,
@@ -979,7 +864,7 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
                       IconButton(
                         onPressed: toggleFullscreen,
                         icon: Icon(
-                          _isFullscreen
+                          playerFullscreen
                               ? Icons.fullscreen_exit_rounded
                               : Icons.fullscreen_rounded,
                           color: Colors.white,
@@ -997,40 +882,31 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
     );
   }
 
-  /// 面板展开时铺在视频之上的透明点击层。
-  /// 放在控制条下层：控制面板外的空白只收起面板，不再穿透触发播放/暂停，
-  /// 同时控制条上的按钮仍可正常点击。
+  /// 面板展开时的透明 barrier，行为对齐 dialog：压在视频层和控制条之上、面板之下，
+  /// 面板矩形之外的任何点击（含控制条、其空白处）都只收起面板。
   Widget _buildPlaylistScrim() {
-    return Positioned.fill(
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => setState(() => _showPlaylist = false),
-      ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => setState(() => _showPlaylist = false),
+      child: const SizedBox.expand(),
     );
   }
 
   Widget _buildPlaylistPanel() {
     final width = MediaQuery.sizeOf(context).width.clamp(260.0, 380.0);
-    // 面板底色跟随主题亮度（深色主题黑纱 / 浅色主题白纱），文字颜色必须同步，
-    // 否则浅色主题下白字落在白纱上几乎不可读。
-    final colorScheme = Theme.of(context).colorScheme;
-    final isDark = colorScheme.brightness == Brightness.dark;
-    final textColor = isDark ? Colors.white : colorScheme.onSurface;
-    final mutedColor = isDark ? Colors.white70 : colorScheme.onSurfaceVariant;
-    final faintColor = isDark ? Colors.white54 : colorScheme.onSurfaceVariant;
-    final favoriteColor = isDark
-        ? AppTheme.accentColor
-        : const Color(0xFFB8860B);
-    // 面板内 item 之间的空隙不属于任何子手势, 不吃掉就会被外层 scrim 当成
-    // "面板外点击", 点一下列表空白就把面板关掉了
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {},
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: SizedBox(
-          width: width,
-          height: double.infinity,
+    final colors = GlassPanelColors.of(context);
+    final favoriteColor =
+        colors.isDark ? AppTheme.accentColor : const Color(0xFFB8860B);
+    // 面板矩形内的任何点击都必须被子识别器吃掉，否则 item 空隙、标题栏空白处的点击
+    // 会穿透到外层播放器手势（含双击）触发播放/暂停。等价于 dialog 的内容区。
+    return Align(
+      alignment: Alignment.centerRight,
+      child: SizedBox(
+        width: width,
+        height: double.infinity,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {},
           child: GlassContainer(
             decoration: GlassDecoration.strong.copyWith(
               borderRadius: const BorderRadius.only(
@@ -1041,24 +917,9 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
-                    child: Row(
-                      children: [
-                        Text(
-                          '播放列表 (${_videos.length})',
-                          style: TextStyle(
-                            color: textColor,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const Spacer(),
-                        IconButton(
-                          onPressed: () => setState(() => _showPlaylist = false),
-                          icon: Icon(Icons.close, color: textColor),
-                        ),
-                      ],
-                    ),
+                  GlassPanelHeader(
+                    title: '播放列表 (${_videos.length})',
+                    onClose: () => setState(() => _showPlaylist = false),
                   ),
                   Expanded(
                     child: ListView.builder(
@@ -1067,42 +928,15 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
                         final video = _videos[i];
                         final isCurrent = i == _index;
                         return Consumer<FavoriteProvider>(
-                          builder: (context, fp, _) => ListTile(
+                          builder: (context, fp, _) => GlassPanelTile(
                             selected: isCurrent,
-                            selectedTileColor: AppTheme.primaryColor.withValues(
-                              alpha: 0.16,
-                            ),
-                            dense: true,
-                            leading: Icon(
-                              isCurrent
-                                  ? Icons.play_arrow_rounded
-                                  : Icons.movie_outlined,
-                              color: isCurrent
-                                  ? AppTheme.primaryColor
-                                  : faintColor,
-                              size: 20,
-                            ),
-                            title: Text(
-                              video.fileName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: isCurrent ? textColor : mutedColor,
-                                fontWeight: isCurrent
-                                    ? FontWeight.w600
-                                    : FontWeight.normal,
-                                fontSize: 13,
-                              ),
-                            ),
-                            subtitle: fp.isFavorite(video.path)
-                                ? Text(
-                                    '已收藏',
-                                    style: TextStyle(
-                                      color: favoriteColor,
-                                      fontSize: 11,
-                                    ),
-                                  )
-                                : null,
+                            icon: isCurrent
+                                ? Icons.play_arrow_rounded
+                                : Icons.movie_outlined,
+                            title: video.fileName,
+                            subtitle:
+                                fp.isFavorite(video.path) ? '已收藏' : null,
+                            subtitleColor: favoriteColor,
                             onTap: () {
                               _jumpTo(i);
                               setState(() => _showPlaylist = false);
@@ -1119,16 +953,6 @@ class _LongVideoPlayerPageState extends State<LongVideoPlayerPage>
         ),
       ),
     );
-  }
-
-  String _formatDuration(Duration duration) {
-    String two(int n) => n.toString().padLeft(2, '0');
-    final hours = duration.inHours;
-    final minutes = duration.inMinutes.remainder(60);
-    final seconds = duration.inSeconds.remainder(60);
-    return hours > 0
-        ? '$hours:${two(minutes)}:${two(seconds)}'
-        : '${two(minutes)}:${two(seconds)}';
   }
 }
 

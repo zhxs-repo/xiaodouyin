@@ -29,4 +29,10 @@ class SearchRepository {
     _history.clear();
     await _save();
   }
+
+  /// 导入外部数据时整体替换搜索历史
+  Future<void> replaceAll(List<String> keywords) async {
+    _history = List.from(keywords);
+    await _save();
+  }
 }

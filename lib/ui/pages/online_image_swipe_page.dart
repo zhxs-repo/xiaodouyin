@@ -4,13 +4,15 @@ import 'package:provider/provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:preload_page_view/preload_page_view.dart';
 import '../../providers/online_provider.dart';
+import '../../core/constants/app_constants.dart';
 import '../../core/utils/toast_util.dart';
+import '../player/player_widgets.dart';
+import '../widgets/category_picker_sheet.dart';
+import '../widgets/online_feed_widgets.dart';
 
 /// 在线图片水平滑动页
 class OnlineImageSwipePage extends StatefulWidget {
-  final String categoryName;
-
-  const OnlineImageSwipePage({super.key, required this.categoryName});
+  const OnlineImageSwipePage({super.key});
 
   @override
   State<OnlineImageSwipePage> createState() => _OnlineImageSwipePageState();
@@ -51,39 +53,16 @@ class _OnlineImageSwipePageState extends State<OnlineImageSwipePage> {
       body: Consumer<OnlineProvider>(
         builder: (context, op, _) {
           if (op.isLoading && op.imageUrlList.isEmpty) {
-            return const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircularProgressIndicator(color: Colors.white),
-                  SizedBox(height: 16),
-                  Text('加载图片中...', style: TextStyle(color: Colors.white70, fontSize: 16)),
-                ],
-              ),
-            );
+            return const OnlineLoadingView(label: '加载图片中...');
           }
 
           if (op.error != null && op.imageUrlList.isEmpty) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(32),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.error_outline, color: Colors.red, size: 48),
-                    const SizedBox(height: 16),
-                    Text(op.error!,
-                      style: const TextStyle(color: Colors.redAccent, fontSize: 16),
-                      textAlign: TextAlign.center),
-                    const SizedBox(height: 24),
-                    ElevatedButton.icon(
-                      onPressed: () =>
-                          op.initImageSwipeList(op.currentImageCategoryId ?? ''),
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('重试'),
-                    ),
-                  ],
-                ),
+            return OnlineErrorView(
+              message: op.error!,
+              onRetry: () => op.initImageSwipeList(
+                op.currentImageCategoryId ??
+                    AppConstants.defaultImageCategoryId,
+                categoryName: op.currentImageCategoryName ?? '',
               ),
             );
           }
@@ -94,8 +73,12 @@ class _OnlineImageSwipePageState extends State<OnlineImageSwipePage> {
           return Stack(
             children: [
               _buildPageView(imageList),
-              _buildTopBar(imageList.length),
-              _buildRightActionBar(imageList),
+              OnlineTopBar(
+                categoryName: op.currentImageCategoryName ?? '',
+                currentIndex: _currentPageIndex,
+                totalCount: imageList.length,
+              ),
+              _buildRightActionBar(imageList, op.currentImageCategoryName ?? ''),
             ],
           );
         },
@@ -151,81 +134,58 @@ class _OnlineImageSwipePageState extends State<OnlineImageSwipePage> {
     );
   }
 
-  Widget _buildTopBar(int totalCount) {
-    return Positioned(
-      top: 0, left: 0, right: 0,
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Row(
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => Navigator.pop(context),
-              ),
-              Expanded(
-                child: IgnorePointer(
-                  child: Text(
-                    widget.categoryName,
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-              IgnorePointer(
-                child: Text(
-                  '${_currentPageIndex + 1}/$totalCount',
-                  style: const TextStyle(color: Colors.white54, fontSize: 14),
-                ),
-              ),
-              const SizedBox(width: 8),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildRightActionBar(List<String> imageList) {
+  Widget _buildRightActionBar(List<String> imageList, String categoryName) {
     return Positioned(
       right: 12,
       bottom: MediaQuery.of(context).size.height * 0.32,
-      child: GestureDetector(
-        onTap: _isDownloading ? null : () => _downloadCurrentImage(imageList),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              decoration: const BoxDecoration(
-                color: Colors.black38,
-                shape: BoxShape.circle,
-              ),
-              padding: const EdgeInsets.all(10),
-              child: _isDownloading
-                  ? const SizedBox(
-                      width: 24, height: 24,
-                      child: CircularProgressIndicator(
-                          color: Colors.white, strokeWidth: 2),
-                    )
-                  : const Icon(Icons.download, color: Colors.white, size: 24),
-            ),
-            const SizedBox(height: 4),
-            const Text('下载', style: TextStyle(color: Colors.white70, fontSize: 11)),
-          ],
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          PlayerSideButton(icon: Icons.swap_horiz, label: '切换', onTap: _showCategoryPicker),
+          const SizedBox(height: 20),
+          PlayerSideButton(
+            icon: Icons.download,
+            label: '下载',
+            onTap: _isDownloading ? null : () => _downloadCurrentImage(imageList, categoryName),
+            loading: _isDownloading,
+          ),
+        ],
       ),
     );
   }
 
-  Future<void> _downloadCurrentImage(List<String> imageList) async {
+  void _showCategoryPicker() {
+    final op = context.read<OnlineProvider>();
+    CategoryPickerSheet.show(
+      context,
+      title: '切换图片分类',
+      categories: op.imageCategories,
+      currentId: op.currentImageCategoryId,
+      onSelected: (category) => _switchCategory(category.id, category.name),
+    );
+  }
+
+  /// 页内换分类：列表重开，页码归零
+  Future<void> _switchCategory(String categoryId, String categoryName) async {
+    final op = context.read<OnlineProvider>();
+    if (categoryId == op.currentImageCategoryId) return;
+    await op.initImageSwipeList(categoryId, categoryName: categoryName);
+    if (!mounted) return;
+    setState(() => _currentPageIndex = 0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _pageController.hasClients && _pageController.page != 0) {
+        _pageController.jumpToPage(0);
+      }
+    });
+  }
+
+  Future<void> _downloadCurrentImage(
+      List<String> imageList, String categoryName) async {
     if (_currentPageIndex >= imageList.length) return;
     final url = imageList[_currentPageIndex];
     setState(() => _isDownloading = true);
     final op = context.read<OnlineProvider>();
-    final savedPath = await op.downloadImage(url, widget.categoryName);
+    final savedPath = await op.downloadImage(url, categoryName);
     if (!mounted) return;
     setState(() => _isDownloading = false);
     if (savedPath != null) {

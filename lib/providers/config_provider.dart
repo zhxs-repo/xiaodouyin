@@ -35,8 +35,6 @@ class ConfigProvider extends ChangeNotifier {
 
   Future<void> updateField({
     PlayMode? playMode,
-    double? scale,
-    double? rotation,
     double? saturation,
     double? uiOpacity,
     double? nameOpacity,
@@ -59,8 +57,6 @@ class ConfigProvider extends ChangeNotifier {
   }) async {
     _config = _config.copyWith(
       playMode: playMode,
-      scale: scale,
-      rotation: rotation,
       saturation: saturation,
       uiOpacity: uiOpacity,
       nameOpacity: nameOpacity,
@@ -89,8 +85,6 @@ class ConfigProvider extends ChangeNotifier {
   /// 仅更新内存状态（用于Slider拖拽实时预览），不持久化
   void updateFieldMemoryOnly({
     PlayMode? playMode,
-    double? scale,
-    double? rotation,
     double? saturation,
     double? uiOpacity,
     double? nameOpacity,
@@ -112,8 +106,6 @@ class ConfigProvider extends ChangeNotifier {
   }) {
     _config = _config.copyWith(
       playMode: playMode,
-      scale: scale,
-      rotation: rotation,
       saturation: saturation,
       uiOpacity: uiOpacity,
       nameOpacity: nameOpacity,

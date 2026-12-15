@@ -72,4 +72,10 @@ class SearchProvider extends ChangeNotifier {
     await _searchRepo.clearHistory();
     notifyListeners();
   }
+
+  /// 导入数据：整体替换搜索历史
+  Future<void> importHistory(List<String> keywords) async {
+    await _searchRepo.replaceAll(keywords);
+    notifyListeners();
+  }
 }

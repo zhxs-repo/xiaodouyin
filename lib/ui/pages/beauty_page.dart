@@ -27,9 +27,8 @@ class _BeautyPageState extends State<BeautyPage> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('美图模式'), actions: [
+      appBar: AppBar(title: const Text('图库模式'), actions: [
         IconButton(icon: const Icon(Icons.refresh), onPressed: () => context.read<BeautyProvider>().loadImages()),
-        IconButton(icon: const Icon(Icons.music_note), onPressed: _showMusicControl),
       ]),
       body: Consumer<BeautyProvider>(
         builder: (context, bp, _) {
@@ -59,38 +58,6 @@ class _BeautyPageState extends State<BeautyPage> {
         },
       ),
     );
-  }
-
-  void _showMusicControl() {
-    final colorScheme = Theme.of(context).colorScheme;
-    showModalBottomSheet(context: context, builder: (context) => Container(
-      padding: const EdgeInsets.all(20),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Text('背景音乐', style: TextStyle(fontSize: 18, color: colorScheme.onSurface)),
-        const SizedBox(height: 16),
-        Consumer<BeautyProvider>(builder: (_, bp, _) => Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            IconButton(icon: const Icon(Icons.skip_previous), onPressed: () => bp.prevMusic()),
-            IconButton(icon: Icon(bp.isMusicPlaying ? Icons.pause : Icons.play_arrow), onPressed: () => bp.toggleMusic(), iconSize: 48),
-            IconButton(icon: const Icon(Icons.skip_next), onPressed: () => bp.nextMusic()),
-          ],
-        )),
-        const SizedBox(height: 12),
-        Consumer<BeautyProvider>(builder: (_, bp, _) => Row(
-          children: [
-            Icon(Icons.volume_down, color: colorScheme.onSurfaceVariant, size: 20),
-            Expanded(
-              child: Slider(
-                value: bp.musicVolume,
-                onChanged: (v) => bp.setMusicVolume(v),
-              ),
-            ),
-            Icon(Icons.volume_up, color: colorScheme.onSurfaceVariant, size: 20),
-          ],
-        )),
-      ]),
-    ));
   }
 
   Widget _buildEmptyState(BuildContext context) {

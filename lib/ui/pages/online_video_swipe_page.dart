@@ -7,9 +7,16 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:preload_page_view/preload_page_view.dart';
 import '../../providers/online_provider.dart';
 import '../../core/constants/app_constants.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/utils/toast_util.dart';
-import '../widgets/progress_bar.dart' as custom;
+import '../widgets/modern_progress_bar.dart';
 import '../widgets/favorite_button.dart';
+import '../widgets/category_picker_sheet.dart';
+import '../widgets/online_feed_widgets.dart';
+import '../widgets/glass_panel.dart';
+import '../../data/services/subtitle_service.dart';
+import '../player/player_pool.dart';
+import '../player/player_widgets.dart';
 
 /// 抖音式垂直滑动视频页面
 ///
@@ -17,9 +24,7 @@ import '../widgets/favorite_button.dart';
 /// - mjl0602/flutter_tiktok: 自定义滚动物理 + AbsorbPointer 手势冲突解决
 /// - FlutterWiz/flutter_video_feed: PreloadPageView + LRU缓存 + 滑动窗口管理
 class OnlineVideoSwipePage extends StatefulWidget {
-  final String categoryName;
-
-  const OnlineVideoSwipePage({super.key, required this.categoryName});
+  const OnlineVideoSwipePage({super.key});
 
   @override
   State<OnlineVideoSwipePage> createState() => _OnlineVideoSwipePageState();
@@ -30,11 +35,8 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
   // --- 控制器 ---
   final PreloadPageController _pageController = PreloadPageController();
 
-  // --- LRU 播放器缓存 ---
-  static const int _maxCacheSize = 3; // 最多同时保留3个播放器
-  final Map<int, _VideoPlayerEntry> _playerCache = {};
-  final List<int> _accessOrder = []; // 最近访问在末尾
-  final Set<int> _disposingPlayers = {}; // 正在销毁的索引，防竞态
+  // --- LRU 播放器池 ---
+  late final PlayerPool<int> _players;
 
   // --- 状态 ---
   int _currentPageIndex = 0;
@@ -48,6 +50,18 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
   @override
   void initState() {
     super.initState();
+    _players = PlayerPool<int>(
+      maxCacheSize: 3, // 最多同时保留3个播放器
+      mediaOf: (index) {
+        final urls = context.read<OnlineProvider>().videoUrlList;
+        return index >= 0 && index < urls.length ? urls[index] : null;
+      },
+      onEntryCreated: (_, entry) => SubtitleService.loadEmbeddedAfter(
+        const Duration(milliseconds: 500),
+        entry.player,
+        isActive: () => mounted,
+      ),
+    );
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -56,7 +70,7 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
     WidgetsBinding.instance.removeObserver(this);
     _playingSubscription?.cancel();
     _pageController.dispose();
-    _disposeAllPlayers();
+    _players.disposeAll();
     super.dispose();
   }
 
@@ -67,7 +81,7 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
 
     if (!_isAppActive && wasActive) {
       // 进入后台：暂停所有视频
-      _pauseAllPlayers();
+      _players.pauseAll();
     } else if (_isAppActive && !wasActive) {
       // 恢复前台：播放当前视频
       _playPlayer(_currentPageIndex);
@@ -76,128 +90,9 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
 
   // ==================== 播放器管理 ====================
 
-  /// 获取或创建播放器（LRU 缓存）
-  /// 创建后立即暂停，仅当显式调用 _playPlayer 时才播放
-  _VideoPlayerEntry? _getOrCreatePlayer(int index, String url) {
-    // 缓存命中
-    if (_playerCache.containsKey(index)) {
-      _touchPlayer(index);
-      return _playerCache[index]!;
-    }
-
-    // 缓存未命中：创建新播放器
-    try {
-      final player = Player(configuration: const PlayerConfiguration());
-      final controller = VideoController(player);
-      _playerCache[index] = _VideoPlayerEntry(player, controller);
-      _touchPlayer(index);
-      player.open(Media(url));
-      // 关键：open后立即暂停，防止预加载页自动播放产生多音频
-      player.pause();
-      // 尝试加载内封字幕
-      _loadEmbeddedSubtitles(player);
-      // LRU 淘汰
-      _enforceCacheLimit();
-
-      return _playerCache[index]!;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  /// 尝试选择内封字幕的第一个轨道
-  void _loadEmbeddedSubtitles(Player player) {
-    Future.delayed(const Duration(milliseconds: 500), () {
-      if (!mounted) return;
-      final tracks = player.state.tracks.subtitle;
-      final realTracks = tracks.where((t) => t.id != 'auto' && t.id != 'no').toList();
-      if (realTracks.isNotEmpty) {
-        final defaultTrack = realTracks.firstWhere(
-          (t) => t.isDefault == true,
-          orElse: () => realTracks.first,
-        );
-        player.setSubtitleTrack(defaultTrack);
-      }
-    });
-  }
-
-  /// 标记最近访问
-  void _touchPlayer(int index) {
-    _accessOrder
-      ..remove(index)
-      ..add(index);
-  }
-
-  /// LRU 淘汰超出容量的播放器
-  void _enforceCacheLimit() {
-    while (_playerCache.length > _maxCacheSize && _accessOrder.isNotEmpty) {
-      final oldestIndex = _accessOrder.first;
-      _removePlayer(oldestIndex);
-    }
-  }
-
-  /// 滑动窗口管理：保持 [当前页-1, 当前页, 当前页+1] 范围内的播放器
-  Future<void> _managePlayerWindow(int currentPage, List<String> videoList) async {
-    final windowStart = (currentPage - 1).clamp(0, videoList.length - 1);
-    final windowEnd = (currentPage + 1).clamp(0, videoList.length - 1);
-
-    // 销毁窗口外的播放器
-    final indicesToRemove = _playerCache.keys
-        .where((i) => i < windowStart || i > windowEnd)
-        .toList();
-    for (final i in indicesToRemove) {
-      _removePlayer(i);
-    }
-
-    // 初始化窗口内的播放器，当前页优先
-    if (currentPage < videoList.length) {
-      _getOrCreatePlayer(currentPage, videoList[currentPage]);
-      if (windowStart < currentPage) {
-        _getOrCreatePlayer(windowStart, videoList[windowStart]);
-      }
-      if (windowEnd > currentPage) {
-        _getOrCreatePlayer(windowEnd, videoList[windowEnd]);
-      }
-    }
-  }
-
-  /// 移除并销毁指定播放器
-  void _removePlayer(int index) {
-    if (_disposingPlayers.contains(index)) return;
-    _disposingPlayers.add(index);
-
-    try {
-      final entry = _playerCache.remove(index);
-      _accessOrder.remove(index);
-      if (entry != null) {
-        try { entry.player.pause(); } catch (_) {}
-        entry.player.dispose();
-      }
-    } finally {
-      _disposingPlayers.remove(index);
-    }
-  }
-
-  /// 销毁所有播放器
-  void _disposeAllPlayers() {
-    for (final entry in _playerCache.values) {
-      try { entry.player.dispose(); } catch (_) {}
-    }
-    _playerCache.clear();
-    _accessOrder.clear();
-    _disposingPlayers.clear();
-  }
-
-  /// 暂停所有播放器
-  void _pauseAllPlayers() {
-    for (final entry in _playerCache.values) {
-      try { entry.player.pause(); } catch (_) {}
-    }
-  }
-
   /// 播放指定索引的视频，并监听其播放状态流同步UI
   void _playPlayer(int index) {
-    final entry = _playerCache[index];
+    final entry = _players[index];
     if (entry != null) {
       try {
         entry.player.play();
@@ -225,21 +120,19 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
     final isFastScroll = (newIndex - previousIndex).abs() > 1;
 
     // 1. 暂停所有视频（确保只有一个音频在播放）
-    _pauseAllPlayers();
+    _players.pauseAll();
 
     // 2. 快速滑动：激进销毁非目标页播放器
     if (isFastScroll) {
-      final indicesToRemove = _playerCache.keys
-          .where((i) => i != newIndex)
-          .toList();
-      for (final i in indicesToRemove) {
-        _removePlayer(i);
-      }
+      _players.retainOnly(newIndex);
     }
 
     // 3. 管理滑动窗口（预加载页创建后处于暂停状态）
     final op = context.read<OnlineProvider>();
-    await _managePlayerWindow(newIndex, op.videoUrlList);
+    await _players.manageWindow(
+      newIndex,
+      [for (var i = 0; i < op.videoUrlList.length; i++) i],
+    );
 
     // 4. 仅播放当前视频（预加载页保持暂停）
     _playPlayer(newIndex);
@@ -251,7 +144,7 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
   }
 
   void _togglePlayPause() {
-    final entry = _playerCache[_currentPageIndex];
+    final entry = _players[_currentPageIndex];
     if (entry != null) {
       entry.player.playOrPause();
       // _isPlaying 由 player.stream.playing 监听自动同步，无需手动设置
@@ -267,11 +160,17 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
       body: Consumer<OnlineProvider>(
         builder: (context, op, _) {
           if (op.isLoading && op.videoUrlList.isEmpty) {
-            return _buildLoadingState();
+            return const OnlineLoadingView(label: '加载视频中...');
           }
 
           if (op.error != null && op.videoUrlList.isEmpty) {
-            return _buildErrorState(op);
+            return OnlineErrorView(
+              message: op.error!,
+              onRetry: () => op.initVideoSwipeList(
+                op.currentCategoryId ?? AppConstants.defaultVideoCategoryId,
+                categoryName: op.currentCategoryName ?? '',
+              ),
+            );
           }
 
           final videoList = op.videoUrlList;
@@ -283,7 +182,7 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
               PreloadPageView.builder(
                 controller: _pageController,
                 scrollDirection: Axis.vertical,
-                physics: const _QuickerScrollPhysics(), // 自定义快速滚动物理
+                physics: const QuickerScrollPhysics(), // 自定义快速滚动物理
                 itemCount: videoList.length,
                 preloadPagesCount: 1, // 预构建前后1页
                 onPageChanged: _onPageChanged,
@@ -296,7 +195,16 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
               ),
 
               // 顶部栏
-              _buildTopBar(videoList.length),
+              OnlineTopBar(
+                categoryName: op.currentCategoryName ?? '',
+                currentIndex: _currentPageIndex,
+                totalCount: videoList.length,
+                trailing: IconButton(
+                  icon: const Icon(Icons.history, color: Colors.white70, size: 20),
+                  tooltip: '会话记录',
+                  onPressed: _showSessionList,
+                ),
+              ),
 
               // 底部控制栏（进度条+倍速+旋转）
               _buildBottomBar(videoList),
@@ -310,41 +218,6 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
     );
   }
 
-  Widget _buildLoadingState() {
-    return const Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          CircularProgressIndicator(color: Colors.white),
-          SizedBox(height: 16),
-          Text('加载视频中...', style: TextStyle(color: Colors.white70, fontSize: 16)),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildErrorState(OnlineProvider op) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.error_outline, color: Colors.red, size: 48),
-            const SizedBox(height: 16),
-            Text(op.error!, style: const TextStyle(color: Colors.redAccent, fontSize: 16), textAlign: TextAlign.center),
-            const SizedBox(height: 24),
-            ElevatedButton.icon(
-              onPressed: () => op.initVideoSwipeList(op.currentCategoryId ?? '1'),
-              icon: const Icon(Icons.refresh),
-              label: const Text('重试'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildVideoPage(int index, String url) {
     final isCurrentPage = index == _currentPageIndex;
 
@@ -353,7 +226,7 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
       return const SizedBox.expand();
     }
 
-    final entry = _getOrCreatePlayer(index, url);
+    final entry = _players.getOrCreate(index);
 
     if (!_hasInitialized && entry != null) {
       _hasInitialized = true;
@@ -412,46 +285,6 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
     );
   }
 
-  Widget _buildTopBar(int totalCount) {
-    return Positioned(
-      top: 0, left: 0, right: 0,
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Row(
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => Navigator.pop(context),
-              ),
-              // 非交互区域用IgnorePointer包裹，不拦截滑动手势
-              Expanded(
-                child: IgnorePointer(
-                  child: Text(
-                    widget.categoryName,
-                    style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-              IgnorePointer(
-                child: Text(
-                  '${_currentPageIndex + 1}/$totalCount',
-                  style: const TextStyle(color: Colors.white54, fontSize: 14),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.history, color: Colors.white70, size: 20),
-                tooltip: '会话记录',
-                onPressed: () => _showSessionList(),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildRightActionBar(List<String> videoList) {
     final currentUrl = _currentPageIndex < videoList.length ? videoList[_currentPageIndex] : '';
     return Positioned(
@@ -464,35 +297,31 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
           if (currentUrl.isNotEmpty)
             FavoriteButton(videoPath: currentUrl, index: _currentPageIndex),
           const SizedBox(height: 20),
-          _buildSideButton(Icons.refresh, '换一个', () {
-            final entry = _playerCache[_currentPageIndex];
+          PlayerSideButton(icon: Icons.refresh, label: '换一个', onTap: () {
+            final entry = _players[_currentPageIndex];
             if (entry != null && _currentPageIndex < videoList.length) {
               entry.player.open(Media(videoList[_currentPageIndex]));
             }
           }),
           const SizedBox(height: 20),
-          _buildSideButton(
-            _isPlaying ? Icons.pause : Icons.play_arrow,
-            _isPlaying ? '暂停' : '播放',
-            _togglePlayPause,
-          ),
+          PlayerSideButton(icon: Icons.swap_horiz, label: '切换', onTap: _showCategoryPicker),
           const SizedBox(height: 20),
           // 旋转按钮
-          _buildSideButton(
-            _rotationState == 0 ? Icons.screen_rotation : Icons.screen_lock_rotation,
-            _rotationState == 0 ? '横屏' : '恢复',
-            () => setState(() => _rotationState = (_rotationState + 1) % 3),
+          PlayerSideButton(
+            icon: _rotationState == 0 ? Icons.screen_rotation : Icons.screen_lock_rotation,
+            label: _rotationState == 0 ? '横屏' : '恢复',
+            onTap: () => setState(() => _rotationState = (_rotationState + 1) % 3),
           ),
           const SizedBox(height: 20),
           // 下载按钮
-          _buildSideButton(Icons.download, '下载', () => _downloadCurrentVideo(videoList)),
+          PlayerSideButton(icon: Icons.download, label: '下载', onTap: () => _downloadCurrentVideo(videoList)),
         ],
       ),
     );
   }
 
   Widget _buildBottomBar(List<String> videoList) {
-    final currentEntry = _playerCache[_currentPageIndex];
+    final currentEntry = _players[_currentPageIndex];
     return Positioned(
       bottom: 0, left: 0, right: 0,
       child: SafeArea(
@@ -502,14 +331,24 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
             mainAxisSize: MainAxisSize.min,
             children: [
               // 进度条
-              custom.ProgressBar(player: currentEntry?.player),
+              ModernProgressBar(
+                player: currentEntry?.player,
+                showTimeBubble: false,
+              ),
               const SizedBox(height: 4),
               // 倍速 + 视频序号
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   // 倍速按钮
-                  _buildSpeedButton(),
+                  PlayerSpeedButton(
+                    rate: _playbackRate,
+                    onSelected: (rate) {
+                      final entry = _players[_currentPageIndex];
+                      if (entry != null) entry.player.setRate(rate);
+                      setState(() => _playbackRate = rate);
+                    },
+                  ),
                   // 视频序号
                   IgnorePointer(
                     child: Text(
@@ -526,40 +365,34 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
     );
   }
 
-  Widget _buildSpeedButton() {
-    return PopupMenuButton<double>(
-      icon: Text('${_playbackRate}x', style: const TextStyle(color: Colors.white, fontSize: 14)),
-      onSelected: (rate) {
-        final entry = _playerCache[_currentPageIndex];
-        if (entry != null) {
-          entry.player.setRate(rate);
-        }
-        setState(() => _playbackRate = rate);
-      },
-      itemBuilder: (_) => AppConstants.playbackRates.map((r) =>
-        PopupMenuItem(value: r, child: Text('${r}x'))).toList(),
+  void _showCategoryPicker() {
+    final op = context.read<OnlineProvider>();
+    CategoryPickerSheet.show(
+      context,
+      title: '切换视频分类',
+      categories: op.videoCategories,
+      currentId: op.currentCategoryId,
+      onSelected: (category) => _switchCategory(category.id, category.name),
     );
   }
 
-  Widget _buildSideButton(IconData icon, String label, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            decoration: const BoxDecoration(
-              color: Colors.black38,
-              shape: BoxShape.circle,
-            ),
-            padding: const EdgeInsets.all(10),
-            child: Icon(icon, color: Colors.white, size: 24),
-          ),
-          const SizedBox(height: 4),
-          Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)),
-        ],
-      ),
-    );
+  /// 页内换分类：列表重开，播放器与页码归零
+  Future<void> _switchCategory(String categoryId, String categoryName) async {
+    final op = context.read<OnlineProvider>();
+    if (!op.isStreaming && categoryId == op.currentCategoryId) return;
+    await op.initVideoSwipeList(categoryId, categoryName: categoryName);
+    if (!mounted) return;
+    _players.disposeAll();
+    setState(() {
+      _currentPageIndex = 0;
+      _hasInitialized = false;
+      _isPlaying = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _pageController.hasClients && _pageController.page != 0) {
+        _pageController.jumpToPage(0);
+      }
+    });
   }
 
   Future<void> _downloadCurrentVideo(List<String> videoList) async {
@@ -567,7 +400,8 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
     final url = videoList[_currentPageIndex];
     ToastUtil.show(context, '开始下载...');
     final op = context.read<OnlineProvider>();
-    final savedPath = await op.downloadVideo(url, widget.categoryName);
+    final savedPath =
+        await op.downloadVideo(url, op.currentCategoryName ?? '在线视频');
     if (!mounted) return;
     if (savedPath != null) {
       ToastUtil.show(context, '已下载到 $savedPath');
@@ -579,72 +413,91 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
   void _showSessionList() {
     final op = context.read<OnlineProvider>();
     final items = op.sessionItems;
-    showModalBottomSheet(
+    final currentUrl =
+        _currentPageIndex < op.videoUrlList.length
+            ? op.videoUrlList[_currentPageIndex]
+            : '';
+    showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text('会话记录', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                Text('${items.length}条', style: const TextStyle(color: Colors.white54, fontSize: 14)),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (items.isEmpty)
-              const Padding(padding: EdgeInsets.all(20), child: Text('暂无浏览记录', style: TextStyle(color: Colors.white54)))
-            else
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: items.length,
-                  itemBuilder: (context, index) {
-                    final item = items[items.length - 1 - index]; // 最新的在前
-                    final timeStr = '${item.viewedAt.hour.toString().padLeft(2, '0')}:${item.viewedAt.minute.toString().padLeft(2, '0')}';
-                    return ListTile(
-                      dense: true,
-                      leading: Text(timeStr, style: const TextStyle(color: Colors.white54, fontSize: 12)),
-                      title: Text(item.categoryName, style: const TextStyle(color: Colors.white, fontSize: 14), maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(item.url, style: const TextStyle(color: Colors.white38, fontSize: 10), maxLines: 1, overflow: TextOverflow.ellipsis),
-                    );
-                  },
-                ),
-              ),
-          ],
-        ),
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => _SessionSheet(
+        items: items,
+        currentUrl: currentUrl,
       ),
     );
   }
 }
 
-// ==================== 自定义快速滚动物理 ====================
-// 参考 mjl0602/flutter_tiktok 的 QuickerScrollPhysics
-// 更轻的质量 + 更高的刚度 + 过阻尼 = 翻页更干脆利落
+/// 会话记录面板：与长视频选集面板同一套玻璃样式
+class _SessionSheet extends StatelessWidget {
+  const _SessionSheet({required this.items, required this.currentUrl});
 
-class _QuickerScrollPhysics extends BouncingScrollPhysics {
-  const _QuickerScrollPhysics({super.parent});
+  final List<SessionItem> items;
+  final String currentUrl;
 
   @override
-  _QuickerScrollPhysics applyTo(ScrollPhysics? ancestor) {
-    return _QuickerScrollPhysics(parent: buildParent(ancestor));
+  Widget build(BuildContext context) {
+    final colors = GlassPanelColors.of(context);
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.62;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppTheme.radiusXL),
+          child: GlassContainer(
+            decoration: GlassDecoration.strong,
+            child: SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  GlassPanelHeader(
+                    title: '会话记录 (${items.length})',
+                    onClose: () => Navigator.pop(context),
+                  ),
+                  if (items.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                      child: Text(
+                        '暂无浏览记录',
+                        style: TextStyle(color: colors.muted, fontSize: 13),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: items.length,
+                        itemBuilder: (context, index) {
+                          final item = items[items.length - 1 - index];
+                          final isCurrent = item.url == currentUrl;
+                          return GlassPanelTile(
+                            selected: isCurrent,
+                            icon: isCurrent
+                                ? Icons.play_arrow_rounded
+                                : Icons.visibility_outlined,
+                            title: item.categoryName.isEmpty
+                                ? '未命名分类'
+                                : item.categoryName,
+                            subtitle: item.url,
+                            subtitleColor: colors.faint,
+                            subtitleFontSize: 10,
+                            trailingText: _formatTime(item.viewedAt),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
-  @override
-  SpringDescription get spring => SpringDescription.withDampingRatio(
-    mass: 0.2,       // 更轻 → 更快响应
-    stiffness: 300.0, // 更高刚度 → 更快回弹
-    ratio: 1.1,       // 过阻尼 → 无振荡
-  );
-}
-
-// ==================== 播放器条目 ====================
-
-class _VideoPlayerEntry {
-  final Player player;
-  final VideoController controller;
-
-  _VideoPlayerEntry(this.player, this.controller);
+  String _formatTime(DateTime time) =>
+      '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
 }

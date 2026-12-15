@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../core/utils/toast_util.dart';
+import '../pages/password_page.dart';
 import 'color_picker_dialog.dart';
 
 /// 设置页通用控件（App 全局设置与视频设置共用一套）
@@ -264,6 +265,49 @@ class SettingsPasswordTile extends StatelessWidget {
     required this.onChanged,
   });
 
+  Future<void> _onEditPressed(BuildContext context) async {
+    final verified = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => PasswordPage(label: '修改$label', password: currentValue),
+      ),
+    );
+    if (verified != true || !context.mounted) return;
+    _showSetNewPasswordDialog(context);
+  }
+
+  void _showSetNewPasswordDialog(BuildContext context) {
+    final controller = TextEditingController(text: currentValue);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('修改$label'),
+        content: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          maxLength: 4,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '输入新密码'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+            onPressed: () {
+              final newPwd = controller.text.trim();
+              if (newPwd.isNotEmpty) {
+                onChanged(newPwd);
+                Navigator.pop(ctx);
+                ToastUtil.show(context, '密码已更新');
+              }
+            },
+            child: const Text('确认'),
+          ),
+        ],
+      ),
+    ).then((_) => controller.dispose());
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListTile(
@@ -281,36 +325,7 @@ class SettingsPasswordTile extends StatelessWidget {
           ),
           IconButton(
             icon: const Icon(Icons.edit, size: 18),
-            onPressed: () {
-              final controller = TextEditingController(text: currentValue);
-              showDialog(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: Text('修改$label'),
-                  content: TextField(
-                    controller: controller,
-                    keyboardType: TextInputType.number,
-                    maxLength: 4,
-                    autofocus: true,
-                    decoration: const InputDecoration(hintText: '输入新密码'),
-                  ),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-                    TextButton(
-                      onPressed: () {
-                        final newPwd = controller.text.trim();
-                        if (newPwd.isNotEmpty) {
-                          onChanged(newPwd);
-                          Navigator.pop(ctx);
-                          ToastUtil.show(context, '密码已更新');
-                        }
-                      },
-                      child: const Text('确认'),
-                    ),
-                  ],
-                ),
-              ).then((_) => controller.dispose());
-            },
+            onPressed: () => _onEditPressed(context),
           ),
         ],
       ),
