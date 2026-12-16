@@ -68,6 +68,8 @@
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>需要访问相册以浏览和保存图片</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>需要访问相册以保存截图</string>
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>需要访问文档目录以存储视频和缓存文件</string>
 </dict>

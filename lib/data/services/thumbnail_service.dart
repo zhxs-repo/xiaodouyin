@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:video_thumbnail/video_thumbnail.dart';
+import '../../core/utils/device_performance.dart';
 import '../../core/utils/path_utils.dart';
 
 typedef ThumbnailGenerator = Future<Uint8List?> Function(String videoPath);
@@ -29,7 +30,11 @@ class ThumbnailService {
 
   // LinkedHashMap 按插入顺序迭代；命中时删后重插即为真正 LRU
   final LinkedHashMap<String, Uint8List> _memoryCache = LinkedHashMap();
-  static const int maxMemoryCacheSize = 100 * 1024 * 1024; // 100MB
+  static const int maxMemoryCacheSize = 100 * 1024 * 1024; // 高端档位上限
+  int get _memoryCacheLimit => DevicePerformance.profile
+      .thumbnailMemoryCacheBytes
+      .clamp(1, maxMemoryCacheSize)
+      .toInt();
   int _currentCacheSize = 0;
 
   Future<String>? _cacheDirFuture;
@@ -83,8 +88,11 @@ class ThumbnailService {
 
   Future<void> generateBatch(List<String> videoPaths) async {
     if (!_supported) return;
-    for (var i = 0; i < videoPaths.length; i += maxConcurrency) {
-      final end = (i + maxConcurrency).clamp(0, videoPaths.length);
+    final concurrency = DevicePerformance.profile.thumbnailConcurrency
+        .clamp(1, maxConcurrency)
+        .toInt();
+    for (var i = 0; i < videoPaths.length; i += concurrency) {
+      final end = (i + concurrency).clamp(0, videoPaths.length);
       final batch = videoPaths.sublist(i, end);
       await Future.wait(batch.map(getThumbnail));
     }
@@ -137,7 +145,7 @@ class ThumbnailService {
     final existing = _memoryCache.remove(key);
     if (existing != null) _currentCacheSize -= existing.length;
     // LRU淘汰：超限时移除最旧条目直到有足够空间
-    while (_currentCacheSize + bytes.length > maxMemoryCacheSize && _memoryCache.isNotEmpty) {
+    while (_currentCacheSize + bytes.length > _memoryCacheLimit && _memoryCache.isNotEmpty) {
       final oldestKey = _memoryCache.keys.first;
       final removed = _memoryCache.remove(oldestKey);
       if (removed != null) _currentCacheSize -= removed.length;

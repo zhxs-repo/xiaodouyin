@@ -8,6 +8,7 @@ import 'package:preload_page_view/preload_page_view.dart';
 import '../../providers/online_provider.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/device_performance.dart';
 import '../../core/utils/toast_util.dart';
 import '../widgets/modern_progress_bar.dart';
 import '../widgets/favorite_button.dart';
@@ -51,7 +52,7 @@ class _OnlineVideoSwipePageState extends State<OnlineVideoSwipePage>
   void initState() {
     super.initState();
     _players = PlayerPool<int>(
-      maxCacheSize: 3, // 最多同时保留3个播放器
+      maxCacheSize: DevicePerformance.profile.playerCacheSize, // 低端档位减少播放器缓存
       mediaOf: (index) {
         final urls = context.read<OnlineProvider>().videoUrlList;
         return index >= 0 && index < urls.length ? urls[index] : null;

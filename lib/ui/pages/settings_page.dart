@@ -17,6 +17,7 @@ import '../../data/models/app_config.dart';
 import '../../data/models/favorite_item.dart';
 import '../../data/repositories/video_repository.dart';
 import '../../data/services/file_service.dart';
+import '../../core/utils/device_performance.dart';
 import '../../core/utils/toast_util.dart';
 import '../../core/utils/tutorial_util.dart';
 import '../widgets/settings_controls.dart';
@@ -45,6 +46,14 @@ class _SettingsPageState extends State<SettingsPage> {
     (PlayMode.normal, '播完即停', Icons.stop_rounded),
     (PlayMode.loop, '列表循环', Icons.loop_rounded),
     (PlayMode.loopOne, '单视频循环', Icons.repeat_one_rounded),
+  ];
+
+  // 性能模式选项
+  static const _performanceModes = [
+    ('auto', '自动', Icons.auto_awesome_rounded),
+    ('low', '低', Icons.energy_savings_leaf_rounded),
+    ('medium', '中', Icons.smartphone_rounded),
+    ('high', '高', Icons.speed_rounded),
   ];
 
   // 启动模式选项
@@ -102,6 +111,33 @@ class _SettingsPageState extends State<SettingsPage> {
                         onTap: () => Navigator.push(
                           context,
                           MaterialPageRoute(builder: (_) => const VideoSettingsPage()),
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  // ==================== 性能 ====================
+                  SettingsSection(
+                    title: '性能',
+                    icon: Icons.speed_rounded,
+                    children: [
+                      SettingsSegmented(
+                        label: '性能模式',
+                        value: config.performanceMode,
+                        options: _performanceModes
+                            .map((e) => (e.$1, e.$2, e.$3))
+                            .toList(),
+                        onChanged: (v) => cp.updateField(performanceMode: v),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                        child: Text(
+                          _performanceDescription(config.performanceMode),
+                          style: TextStyle(
+                            color: colorScheme.onSurfaceVariant,
+                            fontSize: 11,
+                            height: 1.4,
+                          ),
                         ),
                       ),
                     ],
@@ -268,6 +304,20 @@ class _SettingsPageState extends State<SettingsPage> {
         },
       ),
     );
+  }
+
+  String _performanceDescription(String mode) {
+    final detected = DevicePerformance.detected;
+    final effective = DevicePerformance.resolve(mode, detected);
+    final strategy = switch (effective) {
+      PerformanceTier.low => '关闭毛玻璃与进度条缩略图，减少播放器缓存',
+      PerformanceTier.medium => '保留毛玻璃，适度降低缩略图并发与缓存',
+      PerformanceTier.high => '保留全部动效与预览',
+    };
+    final source = mode == 'auto'
+        ? '自动检测为${detected.label}设备'
+        : '手动指定为${effective.label}设备';
+    return '$source：$strategy';
   }
 
   // ==================== 数据导入导出 ====================

@@ -4,13 +4,16 @@ import 'package:media_kit/media_kit.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:window_manager/window_manager.dart';
 import 'core/utils/platform_utils.dart';
+import 'core/utils/device_performance.dart';
 import 'data/services/storage_service.dart';
 import 'app.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // 解码后的位图远比 JPEG/原图文件大(约20~30倍)，默认 100MB 上限对本应用的缩略图墙偏高
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 30 * 1024 * 1024;
+  // 先按自动检测档位设置 Flutter 图片缓存上限；读取用户配置后会再次按实际档位应用
+  await DevicePerformance.detect();
+  PaintingBinding.instance.imageCache.maximumSizeBytes =
+      DevicePerformance.profile.imageCacheMaxBytes;
   MediaKit.ensureInitialized();
   if (PlatformUtils.isDesktop) {
     await windowManager.ensureInitialized();

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
@@ -11,7 +10,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
-import '../../core/utils/path_utils.dart';
+import '../../core/utils/device_performance.dart';
 import '../../core/utils/platform_utils.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/text_effects.dart';
@@ -31,6 +30,7 @@ import '../player/player_danmaku.dart';
 import '../player/player_pool.dart';
 import '../player/player_widgets.dart';
 import '../../data/services/file_service.dart';
+import '../../data/services/screenshot_service.dart';
 import '../../data/models/video_item.dart';
 import '../../data/models/app_config.dart';
 import '../../core/utils/toast_util.dart';
@@ -59,6 +59,8 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     implements PlayerShortcutHandler {
   // --- LRU 播放器池（以视频路径为 key，列表变更/切模式后不会错位复用）---
   late final PlayerPool<String> _players;
+  final ScreenshotService _screenshotService = ScreenshotService();
+  bool _isCapturingScreenshot = false;
 
   // --- 控制器 ---
   final PreloadPageController _pageController = PreloadPageController();
@@ -104,7 +106,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   void initState() {
     super.initState();
     _players = PlayerPool<String>(
-      maxCacheSize: 3,
+      maxCacheSize: DevicePerformance.profile.playerCacheSize,
       mediaOf: (path) => path,
       onEntryCreated: (path, entry) => _loadSubtitles(entry.player, path),
       onErrorChanged: (_, _) {
@@ -801,7 +803,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
               onDoubleTap: _onDoubleTapLike,
               onHorizontalDragEnd: (details) {
                 if (details.primaryVelocity != null && details.primaryVelocity! < -300) {
-                  _captureThumbnail();
+                  _captureScreenshot();
                 }
               },
               child: const SizedBox.expand(),
@@ -816,7 +818,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
               onDoubleTap: _onDoubleTapLike,
               onHorizontalDragEnd: (details) {
                 if (details.primaryVelocity != null && details.primaryVelocity! < -300) {
-                  _captureThumbnail();
+                  _captureScreenshot();
                 }
               },
             ),
@@ -1135,6 +1137,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         // 收藏红心
         FavoriteButton(videoPath: vp.currentVideo?.path ?? '', index: vp.currentIndex),
         const SizedBox(height: 8),
+        // 截图
+        PlayerSideButton(
+          glass: true,
+          icon: Icons.camera_alt_rounded,
+          label: '截图',
+          onTap: _captureScreenshot,
+        ),
+        const SizedBox(height: 8),
         // 旋转
         PlayerSideButton(
           glass: true,
@@ -1389,30 +1399,35 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     );
   }
 
-  /// 右滑截取当前帧作为缩略图
-  Future<void> _captureThumbnail() async {
+  /// 截取当前帧：优先保存到系统相册，失败或平台不支持时回退到应用截图目录。
+  /// 右滑屏幕与右侧「截图」按钮共用。
+  Future<void> _captureScreenshot() async {
+    if (_isCapturingScreenshot) return;
     final entry = _currentEntry;
     if (entry == null) return;
+    _isCapturingScreenshot = true;
     try {
       final bytes = await entry.player.screenshot(format: 'image/jpeg');
-      if (bytes != null && mounted) {
-        // 保存截图到应用目录
-        final dir = await _getScreenshotDir();
-        final fileName = 'screenshot_${DateTime.now().millisecondsSinceEpoch}.jpg';
-        final file = File(p.join(dir.path, fileName));
-        await file.writeAsBytes(bytes);
-        if (mounted) ToastUtil.show(context, '已保存截图');
+      if (bytes == null) {
+        if (mounted) ToastUtil.show(context, '截图失败');
+        return;
+      }
+      final result = await _screenshotService.saveJpeg(bytes);
+      if (!mounted) return;
+      if (!result.success) {
+        ToastUtil.show(context, '截图失败');
+      } else if (result.location == ScreenshotSaveLocation.gallery) {
+        ToastUtil.show(context, '已保存到相册');
+      } else if (result.galleryFailed) {
+        ToastUtil.show(context, '相册不可用，已保存到截图目录');
+      } else {
+        ToastUtil.show(context, '已保存到截图目录');
       }
     } catch (e) {
-      if (mounted) ToastUtil.show(context, '截帧失败');
+      if (mounted) ToastUtil.show(context, '截图失败');
+    } finally {
+      _isCapturingScreenshot = false;
     }
-  }
-
-  Future<Directory> _getScreenshotDir() async {
-    final baseDir = await PathUtils.getBaseDir();
-    final dir = Directory(p.join(baseDir.path, '截图'));
-    if (!await dir.exists()) await dir.create(recursive: true);
-    return dir;
   }
 
   void _showTimerDialog(TimerProvider tp) {

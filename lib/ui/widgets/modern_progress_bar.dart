@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:video_thumbnail/video_thumbnail.dart' as vt;
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/device_performance.dart';
 
 String _formatDuration(Duration d) {
   final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
@@ -161,7 +162,9 @@ class _ModernProgressBarState extends State<ModernProgressBar> {
   }
 
   /// 缩略图懒加载：长视频拖动时按需生成，带本地/全局 LRU 缓存。
+  /// 低性能档位关闭，仅显示时间气泡。
   void _maybeLoadThumbnail(Duration position) {
+    if (!DevicePerformance.profile.progressThumbnailsEnabled) return;
     final path = _currentVideoPath;
     if (path == null || path.isEmpty) return;
     if (_duration < const Duration(seconds: 30)) return;

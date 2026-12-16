@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../data/repositories/config_repository.dart';
 import '../data/models/app_config.dart';
 import '../data/services/file_service.dart';
+import '../core/utils/device_performance.dart';
 
 class ConfigProvider extends ChangeNotifier {
   final ConfigRepository _repository;
@@ -15,8 +16,16 @@ class ConfigProvider extends ChangeNotifier {
   Future<void> loadConfig() async {
     await _repository.load();
     _config = _repository.config;
+    await DevicePerformance.detect();
+    DevicePerformance.applySetting(_config.performanceMode);
+    _applyPerformanceProfile();
     _syncCustomDirs();
     notifyListeners();
+  }
+
+  void _applyPerformanceProfile() {
+    PaintingBinding.instance.imageCache.maximumSizeBytes =
+        DevicePerformance.profile.imageCacheMaxBytes;
   }
 
   void _syncCustomDirs() {
@@ -29,6 +38,8 @@ class ConfigProvider extends ChangeNotifier {
   Future<void> updateConfig(AppConfig config) async {
     await _repository.updateConfig(config);
     _config = config;
+    DevicePerformance.applySetting(_config.performanceMode);
+    _applyPerformanceProfile();
     _syncCustomDirs();
     notifyListeners();
   }
@@ -53,6 +64,7 @@ class ConfigProvider extends ChangeNotifier {
     String? beautyModePassword,
     String? onlineModePassword,
     String? themeMode,
+    String? performanceMode,
     VideoFitMode? videoFit,
   }) async {
     _config = _config.copyWith(
@@ -75,8 +87,11 @@ class ConfigProvider extends ChangeNotifier {
       beautyModePassword: beautyModePassword,
       onlineModePassword: onlineModePassword,
       themeMode: themeMode,
+      performanceMode: performanceMode,
       videoFit: videoFit,
     );
+    DevicePerformance.applySetting(_config.performanceMode);
+    _applyPerformanceProfile();
     await _repository.updateConfig(_config);
     _syncCustomDirs();
     notifyListeners();
@@ -103,6 +118,7 @@ class ConfigProvider extends ChangeNotifier {
     String? beautyModePassword,
     String? onlineModePassword,
     String? themeMode,
+    String? performanceMode,
   }) {
     _config = _config.copyWith(
       playMode: playMode,
@@ -124,7 +140,10 @@ class ConfigProvider extends ChangeNotifier {
       beautyModePassword: beautyModePassword,
       onlineModePassword: onlineModePassword,
       themeMode: themeMode,
+      performanceMode: performanceMode,
     );
+    DevicePerformance.applySetting(_config.performanceMode);
+    _applyPerformanceProfile();
     notifyListeners();
   }
 

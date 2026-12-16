@@ -29,6 +29,8 @@ class AppConfig {
   final String onlineModePassword;
   // 主题模式: 'system' / 'dark' / 'light'
   final String themeMode;
+  // 性能模式: 'auto' / 'low' / 'medium' / 'high'
+  final String performanceMode;
   // 视频画面填充方式
   final VideoFitMode videoFit;
 
@@ -52,6 +54,7 @@ class AppConfig {
     this.beautyModePassword = '88',
     this.onlineModePassword = '77',
     this.themeMode = 'system',
+    this.performanceMode = 'auto',
     this.videoFit = VideoFitMode.contain,
   });
 
@@ -75,6 +78,7 @@ class AppConfig {
     String? beautyModePassword,
     String? onlineModePassword,
     String? themeMode,
+    String? performanceMode,
     VideoFitMode? videoFit,
   }) => AppConfig(
     playMode: playMode ?? this.playMode,
@@ -96,6 +100,7 @@ class AppConfig {
     beautyModePassword: beautyModePassword ?? this.beautyModePassword,
     onlineModePassword: onlineModePassword ?? this.onlineModePassword,
     themeMode: themeMode ?? this.themeMode,
+    performanceMode: performanceMode ?? this.performanceMode,
     videoFit: videoFit ?? this.videoFit,
   );
 
@@ -119,6 +124,7 @@ class AppConfig {
     'beautyModePassword': beautyModePassword,
     'onlineModePassword': onlineModePassword,
     'themeMode': themeMode,
+    'performanceMode': performanceMode,
     'videoFit': videoFit.name,
   };
 
@@ -144,6 +150,7 @@ class AppConfig {
     beautyModePassword: json['beautyModePassword'] as String? ?? '88',
     onlineModePassword: json['onlineModePassword'] as String? ?? '77',
     themeMode: json['themeMode'] as String? ?? 'system',
+    performanceMode: json['performanceMode'] as String? ?? 'auto',
     videoFit: VideoFitMode.values.firstWhere(
       (e) => e.name == json['videoFit'], orElse: () => VideoFitMode.contain),
   );

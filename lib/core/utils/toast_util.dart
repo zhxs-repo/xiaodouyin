@@ -1,6 +1,7 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
+import 'device_performance.dart';
 
 enum ToastType { info, success, warning, error }
 
@@ -79,6 +80,36 @@ class ToastUtil {
         : colorScheme.onInverseSurface.withValues(alpha: 0.08);
     final textColor = isDark ? Colors.white : colorScheme.onInverseSurface;
 
+    final toastContent = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: bgColor,
+        border: Border(
+          left: BorderSide(color: accent, width: 3),
+          top: BorderSide(color: borderColor, width: 0.5),
+          right: BorderSide(color: borderColor, width: 0.5),
+          bottom: BorderSide(color: borderColor, width: 0.5),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: accent, size: 20),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              message,
+              style: TextStyle(
+                color: textColor,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
     return Positioned(
       top: 60.0 + (index * 56.0),
       left: 16.0,
@@ -88,38 +119,12 @@ class ToastUtil {
           onDismiss: () {},
           child: ClipRRect(
             borderRadius: BorderRadius.circular(AppTheme.radiusM),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                decoration: BoxDecoration(
-                  color: bgColor,
-                  border: Border(
-                    left: BorderSide(color: accent, width: 3),
-                    top: BorderSide(color: borderColor, width: 0.5),
-                    right: BorderSide(color: borderColor, width: 0.5),
-                    bottom: BorderSide(color: borderColor, width: 0.5),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, color: accent, size: 20),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        message,
-                        style: TextStyle(
-                          color: textColor,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            child: DevicePerformance.profile.blurEnabled
+                ? BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: toastContent,
+                  )
+                : toastContent,
           ),
         ),
       ),

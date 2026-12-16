@@ -2,6 +2,8 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
+import '../utils/device_performance.dart';
+
 class AppTheme {
   // ==================== 品牌色 ====================
   static const Color seedColor = Color(0xFFFE2C55);
@@ -222,28 +224,37 @@ class GlassContainer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final blurEnabled = DevicePerformance.profile.blurEnabled;
+    // 低性能档位关闭高斯模糊，同时略提高底色不透明度保证文字可读性
+    final double tintAlpha = (blurEnabled ? decoration.opacity : decoration.opacity + 0.18)
+        .clamp(0.0, 0.92)
+        .toDouble();
     final tintColor = isDark
-        ? Colors.black.withValues(alpha: decoration.opacity)
-        : Colors.white.withValues(alpha: decoration.opacity);
+        ? Colors.black.withValues(alpha: tintAlpha)
+        : Colors.white.withValues(alpha: tintAlpha);
     final borderColor = Colors.white.withValues(alpha: decoration.borderOpacity);
+
+    final content = Container(
+      width: width,
+      height: height,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: tintColor,
+        borderRadius: decoration.borderRadius,
+        border: Border.all(color: borderColor, width: 0.5),
+      ),
+      child: child,
+    );
 
     return ClipRRect(
       borderRadius: decoration.borderRadius ?? BorderRadius.zero,
       clipBehavior: clipBehavior,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: decoration.blur, sigmaY: decoration.blur),
-        child: Container(
-          width: width,
-          height: height,
-          padding: padding,
-          decoration: BoxDecoration(
-            color: tintColor,
-            borderRadius: decoration.borderRadius,
-            border: Border.all(color: borderColor, width: 0.5),
-          ),
-          child: child,
-        ),
-      ),
+      child: blurEnabled
+          ? BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: decoration.blur, sigmaY: decoration.blur),
+              child: content,
+            )
+          : content,
     );
   }
 }
